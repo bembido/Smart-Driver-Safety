@@ -1,7 +1,9 @@
 // Unit tests of the analysis engine on synthetic landmarks.
 // Run:  node tests/run-tests.mjs
 // These tests check the algorithm logic. They do NOT replace tests on real people (see docs/TEST_REPORT.md).
-import { Engine, CFG, ear, mar, headPose, EYE_R, EYE_L, rmssd, lightQuality, band } from '../js/engine.js';
+import { Engine, CFG, ear, mar, headPose, EYE_R, EYE_L, rmssd, lightQuality, band, noiseSd } from '../js/engine.js';
+import { Engine as OldEngine } from '../js/engine-v212.js';
+import { Comparison, MODELS, wilson } from '../js/compare.js';
 import { TestRun, PROTOCOL, confusion, aggregate } from '../js/testmode.js';
 
 let pass = 0, fail = 0;
@@ -240,12 +242,57 @@ test('data quality: face lost -> score marked "not enough data", safety override
   const { st } = sim(e, 3500, () => null);
   ok(st.camQ < CFG.minQuality, 'camera quality drops ' + st.camQ); ok(st.unknown, 'unknown'); ok(st.level !== 'green', 'face lost still warns');
 });
-test('data quality: dark frame lowers quality but the same face gives the same fatigue', () => {
-  near(lightQuality(10), 0.5, 1e-9); near(lightQuality(35), 0.75, 1e-9); near(lightQuality(200), 1, 1e-9); near(lightQuality(250), 0.8, 1e-9); near(lightQuality(null), 1, 1e-9);
-  const a = calibrated(), b = calibrated();
-  const fA = sim(a, 20000, k => face({ e: (k % 3000) < 900 ? 0.06 : 0.30 }), { light: 120 }).st;
-  const fB = sim(b, 20000, k => face({ e: (k % 3000) < 900 ? 0.06 : 0.30 }), { light: 30 }).st;
-  ok(fB.camQ < fA.camQ, 'dark = lower quality'); near(fA.fatigue, fB.fatigue, 1, 'quality scales all camera weights equally');
+test('brightness -> quality factor', () => {
+  const c = CFG, mid = (c.lightDark + c.lightOk) / 2;
+  near(lightQuality(c.lightDark), 0.5, 1e-9); near(lightQuality(mid), 0.75, 1e-9); near(lightQuality(200), 1, 1e-9); near(lightQuality(250), 0.8, 1e-9); near(lightQuality(null), 1, 1e-9);
+});
+// The reviewer's remark on v2.1: without a pulse the camera quality cancelled out of the formula.
+// Same eyes, 20 s good image, then 8 s with the given light; no pulse.
+const tired = k => face({ e: (k % 3000) < 900 ? 0.06 : 0.30 });
+const worse = (extra, ms = 8000) => { const e = calibrated(); sim(e, 20000, () => face(), { light: 120, sharp: 1 }); return { e, st: sim(e, ms, tired, { light: 120, sharp: 1, ...extra }).st }; };
+test('no pulse: camera quality changes the score (v2.1 error is fixed)', () => {
+  const good = worse({}).st, dark = worse({ light: 12 }).st, bad = worse({ light: 6 }).st;
+  ok(good.fatigue - dark.fatigue >= 3 && dark.fatigue > bad.fatigue, `the worse the image, the less a new value is trusted: ${good.fatigue} > ${dark.fatigue} > ${bad.fatigue}`);
+});
+test('no pulse: the frozen v2.1 engine really had that error', () => {
+  const run = light => { const e = new OldEngine(); sim(e, 6500, () => face()); sim(e, 20000, () => face(), { light: 120 }); return sim(e, 8000, tired, { light }).st; };
+  const a = run(120), b = run(25); ok(b.camQ < 0.7 * a.camQ, 'quality is lower'); near(a.fatigue, b.fatigue, 1, 'score did not react');
+});
+test('poor image: the reliable value is kept, it is not the previous output (no quick drift)', () => {
+  const s8 = worse({ light: 6 }, 8000).st, s11 = worse({ light: 6 }, 11000).st, good = worse({}, 11000).st;
+  ok(s11.fatigue < 0.8 * good.fatigue, `still damped after 11 s: ${s8.fatigue}, ${s11.fatigue}, good image ${good.fatigue}`);
+});
+test('poor image: persistent signs still raise a warning', () => {
+  const { e } = worse({ light: 12 }); const { all } = sim(e, 90000, tired, { light: 12, sharp: 1 }); ok(all.some(s => s.level !== 'green'), 'warning comes');
+});
+test('poor image: a reliable warning does not vanish because the image got worse', () => {
+  const e = calibrated(); const a = sim(e, 40000, tired, { light: 120 }).st; const b = sim(e, 5000, tired, { light: 12 }).st;
+  ok(a.level !== 'green' && b.level !== 'green', `${a.level} ${a.risk} -> ${b.level} ${b.risk}`);
+});
+test('poor image: each camera signal has its own quality', () => {
+  const e = calibrated(); const { st } = sim(e, 3000, () => face({ yaw: 0.3 }), { light: 120 });
+  ok(st.qEyes < 0.7 && st.qHead > 0.95, `turned head spoils the eyes (${st.qEyes}), not the head signal (${st.qHead})`);
+  const b = calibrated(); b.base.sharp = 1; const s = sim(b, 1000, () => face(), { light: 120, sharp: 0.2 }).st; near(s.sharpQ, CFG.qFloor, 1e-9);
+});
+test('poor image: safety rules do not depend on quality', () => {
+  const e = calibrated(); const { all } = sim(e, 2000, () => face({ e: 0.05 }), { light: 2 });
+  ok(all[all.length - 1].unknown, 'no score is shown in the dark'); ok(all.some(s => s.alert === 'o_microsleep' && s.level === 'red'), 'closed eyes = red');
+  const f = calibrated(); ok(sim(f, 6500, () => null, { light: 2 }).st.level === 'red', 'face lost = red');
+});
+test('lost frames do not interrupt "eyes closed", a longer loss does', () => {
+  const e = calibrated(); let n = 0; const r = sim(e, 2000, () => (n++ % 3 === 2 ? null : face({ e: 0.05 })));
+  ok(r.events.some(x => x.type === 'microsleep'), 'every third frame lost: still detected'); ok(!r.events.some(x => x.type === 'faceLost'), 'no "face lost" for single frames');
+  ok(sim(e, 800, () => null).st.closedFor === 0, 'unknown after 0.8 s without a face');
+});
+test('landmark noise: measured and smoothed, blinks are not mistaken for noise', () => {
+  let seed = 7, i = 0; const g = () => { seed = (seed * 16807) % 2147483647; return 0.1 * (seed / 2147483647 - 0.5); };   // uniform, sd 0.029 = ~10 % of EAR
+  const a = calibrated(), q = sim(a, 5000, () => face({ e: 0.3 + g(i++) })).st; ok(q.jitterQ < 0.9, 'noise lowers eye quality ' + q.jitterQ);
+  const b = calibrated(); near(sim(b, 5000, k => face({ e: k % 2000 < 150 ? 0.05 : 0.3 })).st.jitterQ, 1, 1e-9); near(noiseSd([1, 2, 3]), 0, 1e-9);
+});
+test('model comparison: old and new engines get the same frames and the same safety rules', () => {
+  const c = new Comparison(); let lv; for (let t = 0; t < 12000; t += DT) lv = c.update({ t, lm: face({ e: t > 8000 ? 0.05 : 0.3 }), hr: null, limit: 0, light: 120 });
+  ok(MODELS.every(m => lv[m] === 'red'), JSON.stringify(lv));
+  const w = wilson(50, 100); near(w[0], 0.404, 0.001); near(w[1], 0.596, 0.001);
 });
 test('level and on-screen number agree at the band edges (30.6 -> 31 -> yellow)', () => {
   const e = new Engine(); e.base = { ear: .3, mar: .1, pitch: .5, yaw: 0, roll: 0 };

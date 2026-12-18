@@ -81,7 +81,7 @@ export function computeMetrics(run) {
     }
   });
   // Research Lab: the same frames scored by the three compared models (A eyes only, B fixed weights,
-  // C quality-adaptive). Bands come from the raw score only (no microsleep / face-lost overrides),
+  // C0 old quality formula of v2.1, C quality-adaptive). Bands come from the raw score only (no microsleep / face-lost overrides),
   // so the comparison shows what each scoring rule sees by itself.
   // Per-frame confusion matrix of every model: positive = frames of the "close eyes" step
   // (after the reaction time), negative = frames of the "normal" steps BEFORE the first
@@ -89,7 +89,7 @@ export function computeMetrics(run) {
   // predicted positive = the model's score is >= 31 (yellow or red).
   const firstAlarm = p.findIndex(g => g.alarm);
   const models = {};
-  for (const M of ['A', 'B', 'C']) {
+  for (const M of ['A', 'B', 'C0', 'C']) {
     let fa = 0, lat = [], prev = 'green'; const cm = [0, 0, 0, 0];
     frames.forEach(f => {
       const lv = f.models ? f.models[M] : 'green', g = p[f.seg], st = f.rt - starts[f.seg];
@@ -148,7 +148,7 @@ export function aggregate(results) {
     validRate: avgOf(results.map(r => r.metrics.validRate)),
     riskCalmStd: avgOf(results.map(r => r.metrics.riskCalmStd)),
     riskCalmMax: maxOf(results.map(r => r.metrics.riskCalmMax)),
-    models: Object.fromEntries(['A', 'B', 'C'].map(M => {
+    models: Object.fromEntries(['A', 'B', 'C0', 'C'].map(M => {
       const rs = results.filter(r => r.metrics.models && r.metrics.models[M]);
       const l = rs.map(r => r.metrics.models[M].latencyMs).filter(x => x != null);
       const fa = rs.reduce((a, r) => a + r.metrics.models[M].falseAlarms, 0);

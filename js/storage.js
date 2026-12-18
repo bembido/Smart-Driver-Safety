@@ -16,7 +16,8 @@ function write(k, v) {
 
 export const SAMPLE_COLS = ['t_s', 'face', 'ear', 'perclos', 'eye_closed', 'blinks_min', 'mar', 'yawns_5min', 'head', 'nods_5min',
   'hr_bpm', 'hr_source', 'speed_kmh', 'speed_source', 'limit_kmh', 'score_A_eyes', 'score_B_fixed', 'fatigue_C', 'risk', 'level', 'factors',
-  'data_quality_pct', 'hrv_rmssd_ms', 'not_enough_data', 'fps', 'delegate', 'frame_errors'];
+  'data_quality_pct', 'hrv_rmssd_ms', 'not_enough_data', 'fps', 'delegate', 'frame_errors',
+  'score_C_old', 'q_eyes', 'q_perclos', 'q_mouth', 'q_head', 'light', 'q_sharp'];
 
 export const Store = {
   sessions: () => read(K_SESS, []),

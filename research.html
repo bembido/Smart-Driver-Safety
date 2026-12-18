@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Driver Safety — Research</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="css/style.css">
+<style>
+  main{max-width:960px;margin:0 auto;padding:16px;display:grid;grid-template-columns:minmax(0,1fr);gap:14px;width:100%;box-sizing:border-box}
+  .top select{width:auto}
+  .top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  canvas{width:100%;max-width:420px;border-radius:12px;background:#000;display:block}
+  .chk{display:flex;flex-wrap:wrap;gap:8px 18px;margin:10px 0}
+  .chk label{display:flex;flex-direction:row;align-items:center;gap:6px}
+  .chk input{width:auto}
+  td.best{font-weight:700}
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><h1 data-r="title"></h1><span><a href="./" data-r="back"></a> · <select id="rl" aria-label="Language"></select></span></div>
+  <section class="card">
+    <p data-r="intro"></p>
+    <div class="form">
+      <label><span data-r="file"></span><input id="rf" type="file" accept="video/*"></label>
+      <label><span data-r="kind"></span><select id="rk"></select></label>
+      <label id="rtl"><span data-r="times"></span><input id="rt" placeholder="20-24, 50-53" autocomplete="off"></label>
+    </div>
+    <div class="chk" id="rc"></div>
+    <p class="note" data-r="privacy"></p>
+    <div class="row"><button id="rgo" class="big"></button></div>
+    <p id="rs" role="status"></p>
+    <canvas id="rcv" width="640" height="480" hidden></canvas>
+  </section>
+  <section class="card" id="rres" hidden>
+    <h2 data-r="results"></h2>
+    <div class="tw"><table class="tbl" id="rtab"></table></div>
+    <p class="note" data-r="legend"></p>
+    <div class="row"><button id="rcsv" class="alt" data-r="csv"></button></div>
+  </section>
+</main>
+<script type="module" src="js/research.js"></script>
+</body>
+</html>

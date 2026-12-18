@@ -45,8 +45,19 @@ export const CFG = {
   holdDownMs: 3000,         // a level is lowered only after 3 s of calm (fewer flickers)
   // data quality (DriveGuard AI 2.0: quality-weighted fusion, "unknown" instead of a guessed number)
   qualityWinMs: 5000,       // share of frames with a visible face over the last 5 s
-  minQuality: 0.5,          // camera quality below this -> score is shown as "not enough data"
-  lightDark: 20, lightOk: 50, lightBright: 235,   // mean frame brightness 0..255
+  minQuality: 0.4,          // camera quality below this -> score is shown as "not enough data"
+  lightDark: 5, lightOk: 25, lightBright: 235,    // mean frame brightness 0..255 (docs/TECHNICAL.md: below ~25 MediaPipe starts losing the face)
+  // image quality -> signal quality. Every factor is 0.4..1 and the WORST one counts (they often share a cause)
+  qFloor: 0.4,
+  sharpBad: 0.2, sharpOk: 0.6,       // frame sharpness relative to the calibration frames
+  eyePxBad: 9, eyePxOk: 13,          // eye width in pixels (measured: stable from ~13 px, the face is lost below ~11 px)
+  turnOk: 0.14, turnBad: 0.35,       // head turned aside: eyes and mouth are seen at an angle
+  jitterOk: 0.05, jitterBad: 0.20,   // frame-to-frame noise of EAR relative to the personal baseline
+  jitterWin: 60,                     // frames used to measure that noise
+  gapHoldMs: 500,                    // a shorter loss of the face does not interrupt "eyes closed" / "head down"
+  // a signal with poor quality is replaced by its last reliable value (see finish())
+  trustFull: 0.9,                    // quality from which a signal is used as it is
+  refTauMs: 30000,                   // with poor data the reliable value follows the signal this slowly (divided by quality)
   manualHrQ: 0.5,           // a pulse typed by hand is not a measurement: half weight
   // model A of the research comparison: a classic camera-only detector WITHOUT personal calibration
   fixedEarClosed: 0.20,     // EAR < 0.20 = closed (common fixed threshold in the literature)
@@ -93,7 +104,16 @@ export function lightQuality(light, c = CFG) {
   if (light > c.lightBright) return 0.8;
   return 0.5 + 0.5 * clamp((light - c.lightDark) / (c.lightOk - c.lightDark));
 }
-// Risk band for any 0-100 score (used for the three compared models A/B/C)
+// linear quality factor: x <= bad -> floor, x >= ok -> 1 (bad > ok works too: smaller is better)
+export const qLin = (x, bad, ok, c = CFG) => c.qFloor + (1 - c.qFloor) * clamp((x - bad) / (ok - bad));
+// Noise (standard deviation) of a series from its second differences. Slow movement cancels out,
+// and the median ignores single jumps such as blinks.
+export function noiseSd(a) {
+  if (a.length < 12) return 0;
+  const d = []; for (let i = 2; i < a.length; i++) d.push(Math.abs(a[i] - 2 * a[i - 1] + a[i - 2]));
+  return median(d) / 1.652;              // median|N(0, 6*sd^2)| = 0.6745 * sqrt(6) * sd
+}
+// Risk band for any 0-100 score (used for the compared models A/B/C0/C)
 // (scores are rounded first, so the number on screen and the level always agree)
 export const band = (score, c = CFG) => { const s = Math.round(score); return s >= c.levelRed ? 'red' : s >= c.levelYellow ? 'yellow' : 'green'; };
 
@@ -109,13 +129,16 @@ export class Engine {
     this.eyeClosed = false; this.closedSince = 0; this.microsleepFired = false;
     this.closeEvents = [];          // {t, dur}
     this.perc = [];                 // [t, dt, closed]
-    this.mouthSince = 0; this.yawnLatched = false; this.yawns = [];
+    this.mouthOpen = false; this.mouthSince = 0; this.yawnLatched = false; this.yawns = [];
     this.headState = 'normal'; this.headSince = 0; this.downSince = 0; this.nods = [];
     this.faceLostSince = 0; this.drowsyAtLoss = false; this.faceSeen = false; this.lostFired = 0;
     this.hrFirstT = null; this.hrVals = []; this.hrBase = null; this.lastHrT = null;
     this.level = 'green'; this.lowerSince = 0;
     this.faceHist = [];             // [t, dt, face]
     this.percA = []; this.closedSinceA = 0;   // model A: fixed-threshold eye detector
+    this.raw = [];                  // last raw camera values, for noise measurement and the median filter
+    this.calibSharp = [];
+    this.lastFaceT = null; this.ref = {};     // last reliable value of every signal
     this.last = {};
   }
 
@@ -125,18 +148,19 @@ export class Engine {
   resume() {
     this.lastT = null; this.eyeClosed = false; this.closedSince = 0; this.microsleepFired = false;
     this.mouthSince = 0; this.yawnLatched = false; this.headState = 'normal'; this.headSince = 0;
-    this.faceLostSince = 0; this.drowsyAtLoss = false;
+    this.faceLostSince = 0; this.drowsyAtLoss = false; this.lostFired = 0; this.raw = []; this.lastFaceT = null;
   }
 
   // input: { t (ms), lm: [{x,y}] in pixels | null, hr: {value, source, t} | null,
-  //          speed: {value, source, t} | null, limit: number, light: 0..255 (optional) }
+  //          speed: {value, source, t} | null, limit: number, light: 0..255 (optional),
+  //          sharp: frame sharpness, any unit (optional, compared with its value during calibration) }
   update(input) {
     const c = this.cfg, t = input.t;
     const dt = this.lastT == null ? 0 : clamp(t - this.lastT, 0, 200);
     this.lastT = t;
     const events = [];
     const lm = input.lm;
-    const st = { t, face: !!lm, events, phase: this.base ? 'run' : 'calib' };
+    const st = { t, dt, face: !!lm, events, phase: this.base ? 'run' : 'calib' };
 
     // ---------- sensors (heart rate, speed) ----------
     const hr = input.hr;
@@ -168,8 +192,12 @@ export class Engine {
     let fT = 0, fV = 0;
     for (const h of this.faceHist) { fT += h[1]; fV += h[1] * h[2]; }
     st.faceRatio = fT > 0 ? fV / fT : (lm ? 1 : 0);
-    st.lightQ = lightQuality(input.light, c);
-    st.camQ = st.faceRatio * st.lightQ;
+    st.light = input.light ?? null; st.lightQ = lightQuality(input.light, c);
+    st.sharpQ = input.sharp != null && this.base && this.base.sharp ? qLin(input.sharp / this.base.sharp, c.sharpBad, c.sharpOk, c) : 1;
+    if (lm) this.sizeQ = qLin((dist(lm[33], lm[133]) + dist(lm[362], lm[263])) / 2, c.eyePxBad, c.eyePxOk, c);
+    st.sizeQ = this.sizeQ ?? 1;
+    const imgQ = Math.min(st.lightQ, st.sharpQ, st.sizeQ);
+    st.camQ = st.faceRatio * imgQ;
 
     // ---------- calibration ----------
     if (!this.base) {
@@ -177,10 +205,12 @@ export class Engine {
         const e = (ear(lm, EYE_R) + ear(lm, EYE_L)) / 2, hp = headPose(lm);
         const k = this.calib;
         k.ear.push(e); k.mar.push(mar(lm)); k.pitch.push(hp.pitch); k.yaw.push(hp.yaw); k.roll.push(hp.roll);
+        if (input.sharp != null) this.calibSharp.push(input.sharp);
         k.ms += dt;
         st.ear = e;
         if (k.ms >= c.calibMs && k.ear.length >= c.minCalibFrames) {
-          const b = { ear: median(k.ear), mar: median(k.mar), pitch: median(k.pitch), yaw: median(k.yaw), roll: median(k.roll) };
+          const b = { ear: median(k.ear), mar: median(k.mar), pitch: median(k.pitch), yaw: median(k.yaw), roll: median(k.roll),
+            sharp: this.calibSharp.length ? median(this.calibSharp) : null };
           if (b.ear < c.minBaseEar) {
             this.calib = { ear: [], mar: [], pitch: [], yaw: [], roll: [], ms: 0, tries: k.tries + 1, warn: 'calibEyes' };
           } else {
@@ -198,11 +228,24 @@ export class Engine {
     // ---------- camera signals ----------
     const b = this.base;
     if (lm) {
-      if (this.faceLostSince) events.push({ type: 'faceBack', dur: t - this.faceLostSince });
-      this.faceLostSince = 0; this.lostFired = 0;
-      const e = (ear(lm, EYE_R) + ear(lm, EYE_L)) / 2;
-      const m = mar(lm), hp = headPose(lm);
+      if (this.lostFired) events.push({ type: 'faceBack', dur: t - this.faceLostSince });
+      this.faceLostSince = 0; this.lostFired = 0; this.lastFaceT = t;
+      const rawEar = (ear(lm, EYE_R) + ear(lm, EYE_L)) / 2;
+      const h0 = headPose(lm);
+      this.raw.push([rawEar, mar(lm), h0.pitch, h0.yaw, h0.roll]);
+      if (this.raw.length > c.jitterWin) this.raw.shift();
+      // noisy landmarks: measure the noise, then smooth all camera values with a short median filter
+      st.jitter = noiseSd(this.raw.map(r => r[0])) / b.ear;
+      st.jitterQ = qLin(st.jitter, c.jitterBad, c.jitterOk, c);
+      const k = st.jitter < 0.06 ? 1 : st.jitter < 0.12 ? 5 : 7, lastK = this.raw.slice(-k);
+      const f = i => k === 1 ? this.raw[this.raw.length - 1][i] : median(lastK.map(r => r[i]));
+      const e = f(0), m = f(1), hp = { pitch: f(2), yaw: f(3), roll: f(4) };
       st.ear = e; st.mar = m;
+      st.poseQ = qLin(Math.abs(hp.yaw - b.yaw), c.turnBad, c.turnOk, c);
+      // quality of every camera signal separately: the weakest link decides
+      st.qEyes = st.faceRatio * Math.min(imgQ, st.poseQ, st.jitterQ);
+      st.qMouth = st.faceRatio * Math.min(imgQ, st.poseQ);
+      st.qHead = st.camQ;
 
       // mouth / yawn
       const yThr = Math.max(c.yawnMarAbs, b.mar + c.yawnMarAboveBase);
@@ -210,23 +253,23 @@ export class Engine {
       if (mouthOpen) {
         if (!this.mouthSince) this.mouthSince = t;
         if (!this.yawnLatched && t - this.mouthSince >= c.yawnMinMs) {
-          this.yawns.push(t); this.yawnLatched = true; events.push({ type: 'yawn' });
+          this.yawns.push({ t, q: st.qMouth }); this.yawnLatched = true; events.push({ type: 'yawn' });
         }
       } else if (m < yThr * 0.85) { this.mouthSince = 0; this.yawnLatched = false; }
-      st.mouthOpen = mouthOpen; st.yawning = this.yawnLatched;
+      this.mouthOpen = st.mouthOpen = mouthOpen; st.yawning = this.yawnLatched;
 
       // eyes (hysteresis)
       if (!this.eyeClosed && e < b.ear * c.eyeCloseRatio) { this.eyeClosed = true; this.closedSince = t; }
       else if (this.eyeClosed && e > b.ear * c.eyeOpenRatio) {
         const dur = t - this.closedSince;
-        if (dur >= c.minBlinkMs) this.closeEvents.push({ t, dur });
+        if (dur >= c.minBlinkMs) this.closeEvents.push({ t, dur, q: st.qEyes });
         this.eyeClosed = false; this.closedSince = 0; this.microsleepFired = false;
       }
       // a wide yawn squeezes the eyes: that time is not counted as eye closure
       const countClosed = this.eyeClosed && !mouthOpen;
-      this.perc.push([t, dt, countClosed ? 1 : 0]);
+      this.perc.push([t, dt, countClosed ? 1 : 0, st.qEyes]);
       // model A: same frames, fixed threshold, no personal baseline, no yawn exception
-      const closedA = e < c.fixedEarClosed;
+      const closedA = rawEar < c.fixedEarClosed;
       if (closedA) { if (!this.closedSinceA) this.closedSinceA = t; } else this.closedSinceA = 0;
       this.percA.push([t, dt, closedA ? 1 : 0]);
 
@@ -237,7 +280,7 @@ export class Engine {
       if (hs === 'down' && this.headState !== 'down') this.downSince = t;
       if (this.headState === 'down' && hs !== 'down') {
         const d = t - this.downSince;
-        if (d >= c.nodMinMs && d <= c.nodMaxMs) { this.nods.push(t); events.push({ type: 'nod' }); }
+        if (d >= c.nodMinMs && d <= c.nodMaxMs) { this.nods.push({ t, q: st.qHead }); events.push({ type: 'nod' }); }
       }
       if (hs !== 'normal' && this.headState === 'normal') this.headSince = t;
       this.headState = hs;
@@ -246,24 +289,33 @@ export class Engine {
       if (!this.faceLostSince) {
         this.faceLostSince = t;
         this.drowsyAtLoss = this.eyeClosed || this.headState === 'down';
-        events.push({ type: 'faceLost' });
       }
-      // nothing is known about the eyes while the face is not visible
-      this.eyeClosed = false; this.closedSince = 0; this.mouthSince = 0; this.closedSinceA = 0;
-      this.headState = 'normal'; this.headSince = 0;
+      // A few missing frames do not mean that the eyes opened: short gaps keep the state.
+      // After that nothing is known about the eyes while the face is not visible.
+      if (t - (this.lastFaceT ?? -Infinity) > c.gapHoldMs) {
+        if (!this.lostFired) { this.lostFired = 1; events.push({ type: 'faceLost' }); }
+        this.eyeClosed = false; this.closedSince = 0; this.mouthSince = 0;
+        this.headState = 'normal'; this.headSince = 0; this.raw = []; this.mouthOpen = false;
+      }
+      st.mouthOpen = !!this.mouthOpen;        // a yawn with lost frames is still a yawn, not a microsleep
+      this.closedSinceA = 0;
       st.head = null;
+      st.qEyes = st.qMouth = st.qHead = st.camQ;
     }
 
     // windows
     while (this.perc.length && this.perc[0][0] < t - c.perclosWinMs) this.perc.shift();
     while (this.percA.length && this.percA[0][0] < t - c.perclosWinMs) this.percA.shift();
     while (this.closeEvents.length && this.closeEvents[0].t < t - 60000) this.closeEvents.shift();
-    while (this.yawns.length && this.yawns[0] < t - c.yawnWinMs) this.yawns.shift();
-    while (this.nods.length && this.nods[0] < t - c.nodWinMs) this.nods.shift();
+    while (this.yawns.length && this.yawns[0].t < t - c.yawnWinMs) this.yawns.shift();
+    while (this.nods.length && this.nods[0].t < t - c.nodWinMs) this.nods.shift();
 
-    let cov = 0, closedMs = 0;
-    for (const s of this.perc) { cov += s[1]; closedMs += s[1] * s[2]; }
-    st.perclos = cov > 0 ? closedMs / cov : 0;
+    // PERCLOS: every moment counts with the quality it was measured with
+    let cov = 0, covQ = 0, closedQ = 0, closedMs = 0;
+    for (const s of this.perc) { cov += s[1]; closedMs += s[1] * s[2]; covQ += s[1] * s[3]; closedQ += s[1] * s[2] * s[3]; }
+    st.perclos = covQ > 0 ? closedQ / covQ : 0;
+    st.perclosRaw = cov > 0 ? closedMs / cov : 0;
+    st.qPerclos = cov > 0 ? covQ / cov : 0;
     let covA = 0, clA = 0;
     for (const s of this.percA) { covA += s[1]; clA += s[1] * s[2]; }
     st.perclosA = covA > 0 ? clA / covA : 0;
@@ -273,7 +325,9 @@ export class Engine {
     st.closedFor = this.eyeClosed ? t - this.closedSince : 0;
     const covMin = Math.max(cov, 1000);
     st.blinkRate = Math.round(this.closeEvents.length * 60000 / Math.min(60000, covMin));
-    st.longBlinks = this.closeEvents.filter(x => x.dur >= c.longBlinkMs).length;
+    const long = this.closeEvents.filter(x => x.dur >= c.longBlinkMs), sumQ = a => a.reduce((n, x) => n + x.q, 0);
+    st.longBlinks = long.length;
+    st.longBlinksW = sumQ(long); st.yawnsW = sumQ(this.yawns); st.nodsW = sumQ(this.nods);   // events counted with their quality
     st.yawns = this.yawns.length;
     st.nods = this.nods.length;
     st.headFor = this.headState !== 'normal' && this.headSince ? t - this.headSince : 0;
@@ -292,31 +346,52 @@ export class Engine {
     if (running) {
       const x = {
         perclos: clamp((st.perclos - 0.05) / 0.20),
-        eyes: Math.max(clamp((st.closedFor - 300) / 1200), clamp(st.longBlinks / 4)),
-        yawn: clamp(st.yawns / 3),
-        head: Math.max(clamp((st.headFor - 1000) / 4000), clamp(st.nods / 3)),
+        eyes: Math.max(clamp((st.closedFor - 300) / 1200), clamp((st.longBlinksW ?? st.longBlinks) / 4)),
+        yawn: clamp((st.yawnsW ?? st.yawns) / 3),
+        head: Math.max(clamp((st.headFor - 1000) / 4000), clamp((st.nodsW ?? st.nods) / 3)),
         hr: st.hrDrop != null ? clamp(st.hrDrop / 0.15) : 0,
       };
-      // q = data quality 0..1 of every signal (camera signals share the camera quality)
+      // a = availability: is there a measurement at all? No watch -> the pulse leaves the formula
+      // (missing data is neither "normal" nor "dangerous"). A pulse typed by hand counts half.
       const cq = st.camQ;
-      const q = { perclos: st.perclosCoverage >= c.perclosMinMs ? cq : 0, eyes: cq, yawn: cq, head: cq,
+      const a = { perclos: st.perclosCoverage >= c.perclosMinMs ? 1 : 0, eyes: 1, yawn: 1, head: 1,
         hr: st.hrDrop != null ? (st.hrSource === 'manual' ? c.manualHrQ : 1) : 0 };
-      let num = 0, den = 0;
-      for (const k in w) { num += w[k] * q[k] * x[k]; den += w[k] * q[k]; }
-      fatigue = den > 0 ? 100 * num / den : 0;                        // C: quality-weighted, used for alerts
-      let numB = 0; for (const k in w) numB += w[k] * x[k] * (q[k] > 0 ? 1 : 0);
+      // g = quality 0..1 of the measurement, separately for every signal
+      const g = { perclos: st.qPerclos ?? cq, eyes: st.qEyes ?? cq, yawn: st.qMouth ?? cq, head: st.qHead ?? cq, hr: 1 };
+      // C: S = 100 * sum(w*a*xr) / sum(w*a),  xr = g*x + (1-g)*ref
+      // Every signal is believed as far as its quality allows; the rest comes from the last reliable
+      // value of the SAME signal. g is not in the denominator, so it can never cancel out
+      // (in v2.1 it did, when the pulse was missing). With poor data ref follows the signal slowly:
+      // short noise is ignored, persistent signs still get through.
+      const q = {}, pts = {}, xr = {}; let den = 0, trust = 0;
+      for (const k in w) {
+        const r = this.ref[k] ?? 0;
+        if (a[k]) this.ref[k] = g[k] >= c.trustFull ? x[k] : st.face === false ? r : r + (x[k] - r) * (1 - Math.exp(-(st.dt || 0) * g[k] / c.refTauMs));
+        const gk = g[k] >= c.trustFull ? 1 : g[k], ref = this.ref[k] ?? 0;
+        xr[k] = gk * x[k] + (1 - gk) * ref;
+        q[k] = a[k] * g[k]; den += w[k] * a[k]; trust += w[k] * a[k] * gk;
+      }
+      for (const k in w) { pts[k] = 100 * w[k] * a[k] * xr[k] / den; fatigue += pts[k]; }
+      st.trust = trust / den;
+      const xB = { ...x, perclos: clamp(((st.perclosRaw ?? st.perclos) - 0.05) / 0.20), eyes: Math.max(clamp((st.closedFor - 300) / 1200), clamp(st.longBlinks / 4)), yawn: clamp(st.yawns / 3),
+        head: Math.max(clamp((st.headFor - 1000) / 4000), clamp(st.nods / 3)) };      // plain counts: B knows nothing about quality
+      let numB = 0; for (const k in w) numB += w[k] * xB[k] * (a[k] > 0 ? 1 : 0);
+      // C0: the v2.1 formula, only for the comparison: one common camera quality in numerator and denominator.
+      // Without a pulse cq cancels out, so C0 then means "quality is ignored".
+      let n0 = 0, d0 = 0; for (const k in w) { const q0 = w[k] * a[k] * (k === 'hr' ? 1 : Math.max(cq, 1e-6)); n0 += q0 * xB[k]; d0 += q0; }
+      st.scoreNow = Math.round(100 * n0 / d0);
       scoreB = numB;                                                   // B: fixed weights, missing data = 0
       // A: camera only, eyes only, fixed EAR threshold (no personal calibration)
       const xa = { perclos: clamp((st.perclosA - 0.05) / 0.20), eyes: clamp((st.closedForA - 300) / 1200) };
       const qp = q.perclos > 0 ? 1 : 0, eyesDen = w.perclos * qp + w.eyes;
       scoreA = 100 * (w.perclos * qp * xa.perclos + w.eyes * xa.eyes) / eyesDen;
       for (const k in w) {
-        comp[k] = { x: x[k], q: q[k], pts: den > 0 ? 100 * w[k] * q[k] * x[k] / den : 0 };
+        comp[k] = { x: x[k], q: q[k], pts: pts[k] };
         if (comp[k].pts >= 3) reasons.push({ key: 'r_' + k, pts: Math.round(comp[k].pts) });
       }
       let wq = 0, ws = 0; for (const k in w) { wq += w[k] * q[k]; ws += w[k]; }
       st.dataQuality = Math.round(100 * wq / ws);       // share of the weighted evidence that is really available
-      st.unknown = st.camQ < c.minQuality;              // too little camera data: no number is shown
+      st.unknown = st.camQ < c.minQuality || (st.light != null && st.light < c.lightDark);   // too little camera data: no number is shown
     }
     // speed x fatigue
     let risk = fatigue;
@@ -333,9 +408,11 @@ export class Engine {
     risk = Math.round(clamp(risk, 0, 100));          // rounded before the level: screen number and level agree
     reasons.sort((a, b) => b.pts - a.pts);
 
-    // level + overrides. With "not enough data" the score is not trusted: only the safety rules
-    // (face lost, microsleep, overspeed) can raise the level.
-    let target = running && st.unknown ? 'green' : band(risk, c);
+    // level + overrides. With "not enough data" the score cannot raise the level, only keep it:
+    // a warning must not disappear because the camera went blind. The safety rules (face lost,
+    // microsleep, overspeed) never depend on data quality.
+    let target = band(risk, c);
+    if (running && st.unknown && RANK[target] > RANK[this.level]) target = this.level;
     let alert = running ? (target === 'red' ? 'a_high' : target === 'yellow' ? 'a_moderate' : 'a_low') : 'a_calib';
     const ov = [];                       // overrides, least important first
     if (over) ov.push(['yellow', 'o_overspeed']);
@@ -361,7 +438,7 @@ export class Engine {
     Object.assign(st, {
       fatigue: Math.round(fatigue), scoreA: Math.round(scoreA), scoreB: Math.round(scoreB),
       risk: Math.round(risk), level: this.level, target, alert, reasons, comp, overspeed: over,
-      models: running ? { A: band(scoreA, c), B: band(scoreB, c), C: band(fatigue, c) } : null,
+      models: running ? { A: band(scoreA, c), B: band(scoreB, c), C0: band(st.scoreNow, c), C: band(fatigue, c) } : null,
     });
     if (!running) { st.unknown = false; st.dataQuality = null; }
     this.last = { alert, level: this.level };

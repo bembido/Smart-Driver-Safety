@@ -3,9 +3,10 @@ import { Engine, CFG, EYE_R, EYE_L, rmssd } from './engine.js';
 import { TestRun, PROTOCOL, aggregate } from './testmode.js';
 import { t, tIn, setLang, getLang, detectLang, LANGS, LANG_NAMES } from './i18n.js';
 import { Store, toCSV, download, SAMPLE_COLS } from './storage.js';
+import { frameQuality } from './quality.js';
 import { NATIVE, call, MP_FILES } from './native.js';
 
-const VERSION = '2.1.2';
+const VERSION = '2.2.0';
 const MP_URL = MP_FILES.lib, WASM = MP_FILES.wasm, MODEL = MP_FILES.model;
 
 const $ = id => document.getElementById(id);
@@ -318,13 +319,13 @@ function step() {
   const res = A.lm.detectForVideo(v, now);
   const W = v.videoWidth, H = v.videoHeight;
   const lm = res.faceLandmarks && res.faceLandmarks.length ? res.faceLandmarks[0].map(q => ({ x: q.x * W, y: q.y * H })) : null;
-  const st = engine.update({ t: now, lm, hr: SEN.hr, speed: speedInput(), limit: SEN.limit, light: A.light });
+  const st = engine.update({ t: now, lm, hr: SEN.hr, speed: speedInput(), limit: SEN.limit, light: A.light, sharp: A.sharp });
   st.hrv = hrvNow();
   A.st = st;
 
   // fps / light
   A.fpsN++; if (now - A.fpsT >= 1000) { A.fps = A.fpsN * 1000 / (now - A.fpsT); A.fpsN = 0; A.fpsT = now; }
-  if (now - A.lightT >= 1000) { A.lightT = now; A.light = measureLight(v); }
+  if (now - A.lightT >= 1000) { A.lightT = now; const fq = frameQuality(v, lm); A.light = fq.light; A.sharp = fq.sharp; }
 
   for (const e of st.events) onEngineEvent(e, st);
   setAlarm(st.level);
@@ -355,17 +356,6 @@ function drawOverlay(p, st, W, H) {
   octx.strokeStyle = st.head && st.head !== 'normal' ? '#f7b733' : 'rgba(255,255,255,.6)'; octx.beginPath();
   octx.moveTo(p[10].x, p[10].y); octx.lineTo(p[1].x, p[1].y); octx.lineTo(p[152].x, p[152].y); octx.stroke();
 }
-const lc = document.createElement('canvas'); lc.width = 32; lc.height = 24;
-const lctx = lc.getContext('2d', { willReadFrequently: true });
-function measureLight(v) {
-  try {
-    lctx.drawImage(v, 0, 0, 32, 24);
-    const d = lctx.getImageData(0, 0, 32, 24).data; let s = 0;
-    for (let i = 0; i < d.length; i += 4) s += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    return s / (d.length / 4);
-  } catch { return null; }
-}
-
 // ---------------------------------------------------------------- live UI
 function idleStatus(title, sub, lv) {
   A.idleKey = title; A.idleSub = sub; A.idleLv = lv;
@@ -400,8 +390,8 @@ function updateUI(st) {
   $('lvName').innerHTML = calib ? '' : (unk ? esc(t('unknown')) + ' · ' : '') + `<span class="dot ${st.level}"></span>${esc(t('lv_' + st.level))}`;
   $('dq').textContent = calib || st.dataQuality == null ? '–' : st.dataQuality + '%';
 
-  // Research Lab: three models on the same frames
-  for (const [M, v] of [['A', st.scoreA], ['B', st.scoreB], ['C', st.fatigue]]) {
+  // Research Lab: four models on the same frames
+  for (const [M, v] of [['A', st.scoreA], ['B', st.scoreB], ['C0', st.scoreNow], ['C', st.fatigue]]) {
     const show = !calib && !unk, lv = show ? st.models[M] : 'green';
     $('lab' + M).style.width = (show ? v : 0) + '%';
     $('lab' + M).style.setProperty('--rc', `var(--${lv === 'green' ? 'ok' : lv === 'yellow' ? 'warn' : 'bad'})`);
@@ -434,11 +424,15 @@ function updateUI(st) {
   $('gSpd').textContent = st.speed != null ? `${Math.round(st.speed)} ${t('kmh')}` + (st.limit ? ` / ${st.limit}` : '') : t('nodata');
   srcCell('gSpdSrc', spS === 'test' ? 'src_test' : spS === 'gps' ? 'src_gps' : null);
   // data quality per signal
-  const camTxt = !st.face ? '0%' : Math.round(st.camQ * 100) + '%' + (st.lightQ < 1 ? ' · ' + t('q_dark') : '');
-  qCell('qEar', st.face || !calib ? camTxt : null, st.camQ);
-  qCell('qMar', st.face || !calib ? camTxt : null, st.camQ);
-  qCell('qHead', calib ? null : camTxt, st.camQ);
-  qCell('qPerc', calib ? null : st.perclosCoverage < CFG.perclosMinMs ? t('q_wait') : camTxt, st.perclosCoverage < CFG.perclosMinMs ? 0 : st.camQ);
+  // (each camera signal has its own quality; the weakest factor is named)
+  const why = (...f) => { const [k, v] = f.filter(x => x[1] != null).sort((a, b) => a[1] - b[1])[0] || []; return v < 0.95 ? ' · ' + t(k) : ''; };
+  const img = [[st.light > CFG.lightBright ? 'q_bright' : 'q_dark', st.lightQ], ['q_blur', st.sharpQ], ['q_small', st.sizeQ], ['q_lost', st.faceRatio]];
+  const camTxt = (q, ...f) => !st.face ? '0%' : Math.round(q * 100) + '%' + why(...img, ...f);
+  const qE = st.qEyes ?? st.camQ, qM = st.qMouth ?? st.camQ, wait = st.perclosCoverage < CFG.perclosMinMs;
+  qCell('qEar', st.face || !calib ? camTxt(qE, ['q_turn', st.poseQ], ['q_noise', st.jitterQ]) : null, qE);
+  qCell('qMar', st.face || !calib ? camTxt(qM, ['q_turn', st.poseQ]) : null, qM);
+  qCell('qHead', calib ? null : camTxt(st.camQ), st.camQ);
+  qCell('qPerc', calib ? null : wait ? t('q_wait') : Math.round(st.qPerclos * 100) + '%', wait ? 0 : st.qPerclos);
   qCell('qHr', st.hr != null ? '100%' : hrS ? '0%' : null, st.hr != null ? 1 : 0);
   qCell('qSpd', st.speedQ == null ? null : st.speedQ ? '100%' : '0%', st.speedQ);
   if (st.hrv != null) $('gHr').textContent += ` · ${t('hrv')} ${Math.round(st.hrv)} ms`;
@@ -450,10 +444,10 @@ function updateUI(st) {
   $('bLight').textContent = A.light == null ? '' : `${t('light')}: ${A.light < 45 ? t('light_low') : A.light > 225 ? t('light_high') : t('light_ok')}`;
 }
 function resetLive() {        // nothing stale stays on screen after Stop
-  A.st = null; A.fps = 0; A.light = null;
-  ['risk', 'fat', 'dq', 'gEar', 'gPerc', 'gMar', 'gHead', 'gHr', 'gSpd', 'xBlink', 'xClosed', 'xYawn', 'xNod', 'labAv', 'labBv', 'labCv'].forEach(id => $(id).textContent = '–');
+  A.st = null; A.fps = 0; A.light = null; A.sharp = null;
+  ['risk', 'fat', 'dq', 'gEar', 'gPerc', 'gMar', 'gHead', 'gHr', 'gSpd', 'xBlink', 'xClosed', 'xYawn', 'xNod', 'labAv', 'labBv', 'labC0v', 'labCv'].forEach(id => $(id).textContent = '–');
   ['qEar', 'qPerc', 'qMar', 'qHead', 'qHr', 'qSpd'].forEach(id => qCell(id, null));
-  ['labA', 'labB', 'labC'].forEach(id => $(id).style.width = '0');
+  ['labA', 'labB', 'labC0', 'labC'].forEach(id => $(id).style.width = '0');
   ['cDriver', 'cEyes', 'cYawn', 'cHead'].forEach(id => chip(id, '–'));
   $('risk').classList.add('nil');
   $('riskBar').style.width = '0'; $('lvName').textContent = ''; $('bFps').textContent = ''; $('bLight').textContent = '';
@@ -507,7 +501,8 @@ function recordSample(st, now) {
     st.face ? r2(st.mar) : '', st.yawns, st.head || '', st.nods, st.hr ?? '', st.hr != null ? st.hrSource : '',
     st.speed != null ? Math.round(st.speed) : '', st.speed != null ? st.speedSource : '', st.limit || '',
     st.unknown ? '' : st.scoreA, st.unknown ? '' : st.scoreB, st.unknown ? '' : st.fatigue, st.unknown ? '' : st.risk, st.level, st.reasons.map(r => r.key.slice(2)).join('|'),
-    st.dataQuality ?? '', st.hrv != null ? Math.round(st.hrv) : '', st.unknown ? 1 : 0, +A.fps.toFixed(1), A.del, A.errTotal || 0]);
+    st.dataQuality ?? '', st.hrv != null ? Math.round(st.hrv) : '', st.unknown ? 1 : 0, +A.fps.toFixed(1), A.del, A.errTotal || 0,
+    st.unknown ? '' : st.scoreNow, r2(st.qEyes, 2), r2(st.qPerclos, 2), r2(st.qMouth, 2), r2(st.qHead, 2), A.light == null ? '' : Math.round(A.light), r2(st.sharpQ, 2)]);
   if (s.samples.length > 3 * 3600) s.samples.shift();
 }
 function finishSession() {
@@ -712,7 +707,7 @@ function renderTests() {
     row('m_fps', a.fpsMean == null ? '–' : a.fpsMean.toFixed(1)) +
     row('m_valid', pct(a.validRate)) + row('m_riskStd', a.riskCalmStd == null ? '–' : `σ ${a.riskCalmStd.toFixed(1)} · max ${a.riskCalmMax}`) +
     `<tr><th colspan="2">${esc(t('m_models'))}</th></tr>` +
-    ['A', 'B', 'C'].map(M => { const x = a.models[M]; return x.runs ? row('lab_' + M.toLowerCase(),
+    ['A', 'B', 'C0', 'C'].map(M => { const x = a.models[M]; return x.runs ? row('lab_' + M.toLowerCase(),
       `Acc ${pct(x.acc)} · Recall ${pct(x.rec)} · F1 ${pct(x.f1)} · ${esc(t('m_faHour'))}: ${x.falseAlarmsPerHour == null ? '–' : x.falseAlarmsPerHour.toFixed(1)} · ${esc(t('m_warnLat'))}: ${ms(x.latencyMean)} · ${esc(t('m_missed'))}: ${x.missed}`) : ''; }).join('');
   rt.innerHTML = `<tr><th>${esc(t('d_date'))}</th><th>ID</th><th>${esc(t('t_light'))}</th><th>${esc(t('t_glasses'))}</th><th>${esc(t('st_eyes'))} Acc/Rec</th><th>${esc(t('st_head'))} Acc</th><th>${esc(t('st_yawn'))}</th><th>${esc(t('m_fa'))}</th><th>${esc(t('m_lat'))}</th><th>FPS</th><th></th></tr>` +
     rs.map(r => { const m = r.metrics; return `<tr><td>${new Date(r.date).toLocaleString(getLang(), { dateStyle: 'short', timeStyle: 'short' })}</td><td>${esc(r.participant)}</td><td>${esc(t(r.light))}</td><td>${esc(t(r.glasses))}</td>
@@ -729,13 +724,13 @@ $('tExp').onclick = () => {
       'head_tp', 'head_fp', 'head_fn', 'head_tn', 'head_accuracy', 'head_precision', 'head_recall', 'head_fpr',
       'yawn_found', 'yawn_total', 'yawn_false', 'false_alarms', 'normal_minutes', 'alarm_latency_s',
       'valid_time', 'risk_calm_std', 'risk_calm_max',
-      ...['A', 'B', 'C'].flatMap(M => [`${M}_accuracy`, `${M}_recall`, `${M}_f1`, `${M}_false_alarms`, `${M}_false_alarms_per_h`, `${M}_warn_latency_s`])],
+      ...['A', 'B', 'C0', 'C'].flatMap(M => [`${M}_accuracy`, `${M}_recall`, `${M}_f1`, `${M}_false_alarms`, `${M}_false_alarms_per_h`, `${M}_warn_latency_s`])],
     rs.map(r => { const m = r.metrics; return [r.id, new Date(r.date).toISOString(), r.participant, r.light.slice(2), r.glasses.slice(2), r.device, r.del, r.version, m.frames, f(m.durationMs / 1000), f(m.fps), f(m.faceRate),
       m.eyes.tp, m.eyes.fp, m.eyes.fn, m.eyes.tn, f(m.eyes.acc), f(m.eyes.prec), f(m.eyes.rec), f(m.eyes.f1), f(m.eyes.fpr),
       m.head.tp, m.head.fp, m.head.fn, m.head.tn, f(m.head.acc), f(m.head.prec), f(m.head.rec), f(m.head.fpr),
       m.yawn.found, m.yawn.total, m.yawn.falsePos, m.falseAlarms, f(m.negMinutes), m.alarmLatencyMs == null ? '' : f(m.alarmLatencyMs / 1000),
       f(m.validRate), f(m.riskCalmStd), m.riskCalmMax ?? '',
-      ...['A', 'B', 'C'].flatMap(M => { const x = m.models && m.models[M];
+      ...['A', 'B', 'C0', 'C'].flatMap(M => { const x = m.models && m.models[M];
         return x ? [f(x.acc), f(x.rec), f(x.f1), x.falseAlarms, f(x.falseAlarmsPerHour), x.latencyMs == null ? '' : f(x.latencyMs / 1000)] : ['', '', '', '', '', '']; })]; })));
 };
 
@@ -746,6 +741,7 @@ const set = Store.settings();
 if (set.limit) { SEN.limit = set.limit; $('limIn').value = set.limit; }
 $('camSw').disabled = true;
 renderTexts();
+if (NATIVE) $('tVid').hidden = true;        // the Android web view has no video picker
 if (NATIVE) document.documentElement.classList.add('native');   // files are inside the APK: no service worker
 else if ('serviceWorker' in navigator && window.isSecureContext && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(e => log('sw: ' + e.message));
