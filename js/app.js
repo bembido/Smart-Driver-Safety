@@ -15,6 +15,7 @@ const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => s
 const fmtDur = ms => { const s = Math.round(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`; };
 const pct = v => v == null ? '–' : (v * 100).toFixed(1) + '%';
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ICON_OK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M7.6 12.4l3 3 5.8-6.4"/></svg>';
 const ICON_DEL = '<svg class="bi" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l.9 13h9.2l.9-13M10.2 10.5v5.5M13.8 10.5v5.5"/></svg>';
 function log(m) { const p = $('diagLog'); if (p) p.textContent += new Date().toLocaleTimeString() + '  ' + m + '\n'; console.log(m); }
 
@@ -439,7 +440,8 @@ function updateUI(st) {
   qCell('qMar', st.face || !calib ? camTxt : null, st.camQ);
   qCell('qHead', calib ? null : camTxt, st.camQ);
   qCell('qPerc', calib ? null : st.perclosCoverage < CFG.perclosMinMs ? t('q_wait') : camTxt, st.perclosCoverage < CFG.perclosMinMs ? 0 : st.camQ);
-  qCell('qHr', st.hr != null ? '100%' : hrS ? '0%' : null, st.hr != null ? 1 : 0);
+  const hrQ = st.hr == null ? 0 : hrS === 'manual' ? CFG.manualHrQ : 1;   // the same weight the engine uses
+  qCell('qHr', hrS ? Math.round(hrQ * 100) + '%' : null, hrQ);
   qCell('qSpd', st.speedQ == null ? null : st.speedQ ? '100%' : '0%', st.speedQ);
   if (st.hrv != null) $('gHr').textContent += ` · ${t('hrv')} ${Math.round(st.hrv)} ms`;
   $('xBlink').textContent = calib ? '–' : st.blinkRate;
@@ -574,7 +576,7 @@ function testStep(st) {
     const m = A.test.metrics(), meta = A.testMeta;
     Store.addTest({ id: Date.now().toString(36), date: Date.now(), ...meta, del: A.del, version: VERSION, metrics: m });
     A.test = null; A.testMeta = null;
-    $('tpText').textContent = t('t_done'); $('tpCount').textContent = '✓';
+    $('tpText').textContent = t('t_done'); $('tpCount').innerHTML = ICON_OK;
     chime(); setTimeout(chime, 300); speak('t_done');
     setTimeout(() => { $('testPrompt').hidden = true; showTab('test'); }, 2500);
     renderTests();
@@ -625,7 +627,7 @@ function drawChart(samples) {
   const g = c.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
   const L = 36, R = 16, T = 16, B = 28, pw = w - L - R, ph = h - T - B;
   const y = v => T + ph * (1 - v / 100);
-  const font = getComputedStyle(document.body).fontFamily, INK = '#edf3f7', MUTE = '#97adbf';
+  const font = getComputedStyle(document.body).fontFamily, INK = '#eceef0', MUTE = '#9ba1a8';
   // the same three bands as the live instrument; the risk line takes the colour of the band it is in
   const BANDS = [[0, 30.5, '63,207,115'], [30.5, 60.5, '247,183,51'], [60.5, 100, '255,90,95']];
   BANDS.forEach(([a, b, col]) => { g.fillStyle = `rgba(${col},.08)`; g.fillRect(L, y(b), pw, y(a) - y(b)); });
@@ -653,7 +655,7 @@ function drawChart(samples) {
     samples.forEach(r => { const v = r[idx]; if (typeof v !== 'number') { pen = false; return; } pen ? g.lineTo(x(r[0]), y(v)) : g.moveTo(x(r[0]), y(v)); pen = true; });
     g.stroke(); g.setLineDash([]);
   };
-  line('rgba(151,173,191,.7)', 17, 1.25, [4, 3]);  // fatigue
+  line('rgba(155,161,168,.7)', 17, 1.25, [4, 3]);  // fatigue
   const LV = ['#3fcf73', '#f7b733', '#ff5a5f'];
   BANDS.forEach(([a, b], k) => {                   // risk, clipped band by band
     g.save(); g.beginPath(); g.rect(L, y(b), pw, y(a) - y(b)); g.clip(); line(LV[k], 18, 2); g.restore();
@@ -663,10 +665,10 @@ function drawChart(samples) {
   const rl = 'Risk Score', fl = t('fatigue'), sw = 18, gap = 6, sp = 16;
   const lw = sw + gap + g.measureText(rl).width + sp + sw + gap + g.measureText(fl).width;
   let lx = L + pw - lw - 8; const ly = T + 14;
-  g.fillStyle = 'rgba(10,24,40,.8)'; g.fillRect(lx - 8, ly - 12, lw + 16, 18);
+  g.fillStyle = 'rgba(10,11,13,.8)'; g.fillRect(lx - 8, ly - 12, lw + 16, 18);
   LV.forEach((col, k) => { g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); g.moveTo(lx + k * 6, ly - 4); g.lineTo(lx + k * 6 + 6, ly - 4); g.stroke(); });
   lx += sw + gap; g.fillStyle = INK; g.fillText(rl, lx, ly); lx += g.measureText(rl).width + sp;
-  g.strokeStyle = 'rgba(151,173,191,.85)'; g.lineWidth = 1.25; g.setLineDash([4, 3]); g.beginPath(); g.moveTo(lx, ly - 4); g.lineTo(lx + sw, ly - 4); g.stroke(); g.setLineDash([]);
+  g.strokeStyle = 'rgba(155,161,168,.85)'; g.lineWidth = 1.25; g.setLineDash([4, 3]); g.beginPath(); g.moveTo(lx, ly - 4); g.lineTo(lx + sw, ly - 4); g.stroke(); g.setLineDash([]);
   lx += sw + gap; g.fillStyle = MUTE; g.fillText(fl, lx, ly);
 }
 $('expAll').onclick = () => {

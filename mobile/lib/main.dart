@@ -20,15 +20,15 @@ import 'local_server.dart';
 /// the WebView cannot do itself: camera/location permissions, vibration, keeping
 /// the screen on, a Bluetooth heart-rate watch, saving CSV/JSON files and speech.
 /// Video is processed on the phone only; nothing is sent anywhere.
-const Color kNavy = Color(0xFF0F2134);
+const Color kBackground = Color(0xFF0F1113);
 const MethodChannel _screen = MethodChannel('sds/screen');   // MainActivity.kt: FLAG_KEEP_SCREEN_ON
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: kNavy,
+    statusBarColor: kBackground,
     statusBarIconBrightness: Brightness.light,
-    systemNavigationBarColor: kNavy,
+    systemNavigationBarColor: kBackground,
     systemNavigationBarIconBrightness: Brightness.light,
   ));
   final server = LocalServer();
@@ -47,7 +47,7 @@ class DriverSafetyApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF4FD1C5), brightness: Brightness.dark),
-        scaffoldBackgroundColor: kNavy,
+        scaffoldBackgroundColor: kBackground,
       ),
       home: MonitorPage(server: server),
     );

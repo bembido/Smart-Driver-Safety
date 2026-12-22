@@ -4,21 +4,21 @@
    scale appears in the instrument, the Research Lab bars, the session chart and on About. */
 :root{
   color-scheme:dark;
-  --bg:#0f2134;--well:#0a1828;--panel:#162c41;--panel2:#1e3a54;--line:#294863;--line2:#36597a;
-  --ink:#edf3f7;--mute:#97adbf;
+  --bg:#0f1113;--well:#0a0b0d;--panel:#17191c;--panel2:#212429;--line:#2b2f34;--line2:#424850;
+  --ink:#eceef0;--mute:#9ba1a8;
   --acc:#4fd1c5;--acc-hi:#6adbd0;--acc-ink:#062c29;--acc-soft:rgba(79,209,197,.14);--focus:#8ce8df;
-  --ok:#3fcf73;--warn:#f7b733;--bad:#ff5a5f;--on-lv:#0a1622;--bad-ink:#ff9ea1;
+  --ok:#3fcf73;--warn:#f7b733;--bad:#ff5a5f;--on-lv:#0f1113;--bad-ink:#ff9ea1;
   --st:var(--ok);
   --r-xl:24px;--r-lg:16px;--r-md:12px;--r-sm:8px;
   --pad:16px;
   --ease:cubic-bezier(.2,.7,.2,1);
   --font:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,BlinkMacSystemFont,Roboto,"Noto Sans","Helvetica Neue",Arial,sans-serif;
   --font-d:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,BlinkMacSystemFont,Roboto,"Noto Sans","Helvetica Neue",Arial,sans-serif;
-  --chev:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  --chev:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
   /* the level is also told by shape, not only colour: check / triangle / octagon */
-  --ico-ok:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='M7.6 12.4l3 3 5.8-6.4'/%3E%3C/svg%3E");
-  --ico-warn:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.2 21.8 20H2.2z'/%3E%3Cpath d='M12 9.8v4.6M12 17.2v.1'/%3E%3C/svg%3E");
-  --ico-bad:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8.1 2.5h7.8l5.6 5.6v7.8l-5.6 5.6H8.1l-5.6-5.6V8.1z'/%3E%3Cpath d='M12 7.4v5.6M12 16.4v.1'/%3E%3C/svg%3E");
+  --ico-ok:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='M7.6 12.4l3 3 5.8-6.4'/%3E%3C/svg%3E");
+  --ico-warn:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3.2 21.8 20H2.2z'/%3E%3Cpath d='M12 9.8v4.6M12 17.2v.1'/%3E%3C/svg%3E");
+  --ico-bad:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8.1 2.5h7.8l5.6 5.6v7.8l-5.6 5.6H8.1l-5.6-5.6V8.1z'/%3E%3Cpath d='M12 7.4v5.6M12 16.4v.1'/%3E%3C/svg%3E");
   --ico-idle:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9.5' stroke-dasharray='2.6 3.2'/%3E%3Ccircle cx='12' cy='12' r='2.4'/%3E%3C/svg%3E");
 }
 *{box-sizing:border-box}
@@ -42,7 +42,7 @@ select,input:not([type=checkbox]){
 }
 select{
   -webkit-appearance:none;appearance:none;padding-right:36px;cursor:pointer;
-  background:var(--well) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2397adbf' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 12px center/16px;
+  background:var(--well) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239ba1a8' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 12px center/16px;
 }
 select option{background:var(--panel);color:var(--ink)}
 input::placeholder{color:var(--mute);opacity:.7}
@@ -59,7 +59,7 @@ button .bi{flex:none;color:var(--mute)}
 button:disabled{opacity:.45;cursor:default}
 @media (hover:hover){
   button:not(.alt):not(:disabled):hover{background:var(--acc-hi)}
-  button.alt:not(:disabled):hover{background:#244461;border-color:var(--line2)}
+  button.alt:not(:disabled):hover{background:#2a2e34;border-color:var(--line2)}
   button.alt.danger:not(:disabled):hover{border-color:rgba(255,90,95,.55)}
   select:hover,input:not([type=checkbox]):hover{border-color:var(--line2)}
 }
@@ -68,10 +68,10 @@ select:focus-visible,input:not([type=checkbox]):focus-visible{outline-offset:0;b
 
 /* primary start / stop: a play or stop glyph drawn in CSS, so app.js can keep replacing the text */
 button.big{width:100%;min-height:60px;padding:16px 20px;border-radius:var(--r-lg);font-size:1.125rem;gap:12px}
-button.big::before{content:"";flex:none;width:13px;height:15px;background:currentColor;clip-path:polygon(0 0,100% 50%,0 100%)}
+button.big::before{content:"";flex:none;width:12px;height:16px;background:currentColor;clip-path:polygon(0 0,100% 50%,0 100%)}
 button.big.stop{background:var(--panel2);color:var(--ink);border-color:var(--line2)}
-button.big.stop::before{width:14px;height:14px;clip-path:none;border-radius:3px;background:var(--bad)}
-@media (hover:hover){button.big.stop:not(:disabled):hover{background:#244461}}
+button.big.stop::before{width:16px;height:16px;clip-path:none;border-radius:4px;background:var(--bad)}
+@media (hover:hover){button.big.stop:not(:disabled):hover{background:#2a2e34}}
 
 /* ---------------------------------------------------------------- header + tabs */
 .top{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:4px 0 16px}
@@ -170,6 +170,7 @@ button.big.stop::before{width:14px;height:14px;clip-path:none;border-radius:3px;
 .rhead{display:flex;align-items:flex-end;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
 .rnum{display:flex;align-items:baseline;gap:12px;min-width:0}
 .rnum strong{font:600 4rem/.9 var(--font-d);font-variant-numeric:tabular-nums;letter-spacing:-.03em;min-width:1.2ch}
+.rnum:has(.nil){align-items:center}
 /* no reading yet: two dim segments, like a trip computer with no data — not a stray bar */
 .rnum strong.nil{position:relative;color:transparent;width:80px;letter-spacing:0}
 .rnum strong.nil::before{content:"";position:absolute;left:0;top:50%;width:76px;height:8px;margin-top:-4px;
@@ -201,7 +202,7 @@ button.big.stop::before{width:14px;height:14px;clip-path:none;border-radius:3px;
 /* full-screen red frame for the RED level */
 #flash{
   position:fixed;inset:0;pointer-events:none;z-index:9;
-  border:10px solid var(--bad);box-shadow:inset 0 0 72px rgba(255,90,95,.45);animation:flash 1s ease-in-out infinite;
+  border:10px solid var(--bad);animation:flash 1s ease-in-out infinite;
 }
 @keyframes flash{50%{opacity:.4}}
 
@@ -213,6 +214,7 @@ button.big.stop::before{width:14px;height:14px;clip-path:none;border-radius:3px;
 #testPrompt b{display:block;font:600 1.5rem/1.2 var(--font-d);margin:8px 0 4px;text-wrap:balance}
 .tp-step{color:var(--mute);font-size:.875rem;font-variant-numeric:tabular-nums}
 .tp-count{font:600 2.5rem/1.1 var(--font-d);font-variant-numeric:tabular-nums;color:var(--acc);min-height:1.1em}
+.tp-count svg{display:block;width:40px;height:40px;margin:0 auto}
 #testPrompt .rbar i{background:var(--acc)}
 #testPrompt button{margin-top:12px}
 
@@ -234,7 +236,7 @@ button.big.stop::before{width:14px;height:14px;clip-path:none;border-radius:3px;
 .camidle{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--mute);opacity:.55}
 .badges{position:absolute;top:12px;left:48px;right:48px;display:flex;justify-content:space-between;gap:8px;z-index:3}
 .badges span{
-  background:rgba(6,16,27,.74);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+  background:rgba(10,11,13,.74);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
   border-radius:var(--r-sm);padding:2px 8px;font-size:.75rem;line-height:1.5;font-variant-numeric:tabular-nums;
 }
 .badges span:empty{display:none}
@@ -252,9 +254,9 @@ button.big.stop::before{width:14px;height:14px;clip-path:none;border-radius:3px;
 .chip b{grid-column:1/-1;font-size:1.0625rem;line-height:1.25;overflow-wrap:anywhere}
 .chip::after{content:"";position:absolute;top:16px;right:12px;width:8px;height:8px;border-radius:50%;background:var(--line2)}
 .chip.ok::after{background:var(--ok)}
-.chip.warn{border-color:rgba(247,183,51,.55);background-color:#28373f}
+.chip.warn{border-color:rgba(247,183,51,.55);background-color:#29261d}
 .chip.warn::after{background:var(--warn)}
-.chip.bad{border-color:rgba(255,90,95,.65);background-color:#323245}
+.chip.bad{border-color:rgba(255,90,95,.65);background-color:#2c1e20}
 .chip.bad::after{background:var(--bad)}
 .chip.warn .ci{color:var(--warn)}.chip.bad .ci{color:var(--bad-ink)}
 @media (max-width:620px){.chips{grid-template-columns:1fr 1fr}}
@@ -269,14 +271,14 @@ button.big.stop::before{width:14px;height:14px;clip-path:none;border-radius:3px;
 .ctl{gap:8px 12px}
 .ctl>button{flex:1 1 0;min-width:0;padding:8px 12px;font-size:.9375rem;text-align:left}
 @media (max-width:899px){.ctl .tog{flex:1 0 100%}}
-.tog{display:inline-flex;align-items:center;gap:10px;min-height:44px;padding:0 4px;color:var(--mute);font-size:.9375rem;cursor:pointer}
+.tog{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 4px;color:var(--mute);font-size:.9375rem;cursor:pointer}
 .tog input{
   -webkit-appearance:none;appearance:none;flex:none;position:relative;margin:0;cursor:pointer;
-  width:44px;height:26px;border-radius:13px;background:var(--well);border:1px solid #5a7f9f;transition:background-color .15s var(--ease),border-color .15s var(--ease);
+  width:44px;height:24px;border-radius:12px;background:var(--well);border:1px solid #6b727a;transition:background-color .15s var(--ease),border-color .15s var(--ease);
 }
-.tog input::before{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:var(--mute);transition:transform .15s var(--ease),background-color .15s var(--ease)}
+.tog input::before{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--mute);transition:transform .15s var(--ease),background-color .15s var(--ease)}
 .tog input:checked{background:var(--acc-soft);border-color:var(--acc)}
-.tog input:checked::before{transform:translateX(18px);background:var(--acc)}
+.tog input:checked::before{transform:translateX(20px);background:var(--acc)}
 @media (hover:hover){.tog:hover{color:var(--ink)}}
 
 /* ---------------------------------------------------------------- cards */
@@ -310,7 +312,7 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:.75rem;background:var(-
    so every column, empty state and heading starts on the same line */
 .tw{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 calc(-1 * var(--pad))}
 table{width:100%;border-collapse:collapse;font-size:.875rem}
-th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+th,td{text-align:left;padding:12px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
 th:first-child,td:first-child{padding-left:var(--pad)}
 th:last-child,td:last-child{padding-right:var(--pad)}
 tr:last-child>td{border-bottom:0}
@@ -318,10 +320,13 @@ th{color:var(--mute);font-weight:500;font-size:.8125rem;line-height:1.3}
 td{font-variant-numeric:tabular-nums}
 td.empty{color:var(--mute);padding-top:4px;padding-bottom:4px}
 .sig td:first-child,.sig th:first-child{color:var(--mute);width:2.5em}
+/* every row has room for two lines, so all six share one height */
+.sig tbody td{height:56px;padding-top:8px;padding-bottom:8px;line-height:1.3}
 .sig td:nth-child(2){min-width:10em}
+.sig .code{display:block;color:var(--mute);font-size:.75rem}
+@media (min-width:561px) and (max-width:899px),(min-width:1100px){.sig td:nth-child(2){white-space:nowrap}}
 .sig td:nth-child(3){font-weight:600;min-width:7em}
 .sig td.src{color:var(--mute);font-size:.8125rem}
-.sig td.src.none{color:var(--bad-ink)}
 .sig td.q{font-size:.8125rem;color:var(--mute);white-space:nowrap;text-align:right}
 .sig th:last-child{text-align:right}
 .sig td.q.lo{color:var(--warn)}.sig td.q.ok{color:var(--ok)}
@@ -329,9 +334,10 @@ td.empty{color:var(--mute);padding-top:4px;padding-bottom:4px}
    becomes the matching two-line legend, so nothing scrolls sideways */
 @media (max-width:560px){
   .sig,.sig thead,.sig tbody{display:block}
-  .sig tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);gap:2px 12px;padding:10px var(--pad);border-bottom:1px solid var(--line)}
+  .sig tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);gap:4px 12px;padding:12px var(--pad);border-bottom:1px solid var(--line)}
   .sig tbody tr:last-child{border-bottom:0}
-  .sig th,.sig td{padding:0;border:0;width:auto}
+  .sig th,.sig tbody td{padding:0;border:0;width:auto;height:auto}
+  .sig .code{display:inline;margin-left:8px}
   .sig th:first-child,.sig td:first-child{display:none}
   .sig td:nth-child(3),.sig th:nth-child(3),.sig td.q,.sig th:last-child{text-align:right}
   .sig td:nth-child(2){min-width:0}
@@ -350,7 +356,7 @@ td.empty{color:var(--mute);padding-top:4px;padding-bottom:4px}
 .lrow .rbar{margin:0}
 .lrow b{text-align:right;font-variant-numeric:tabular-nums}
 
-.tbl th[colspan]{color:var(--ink);font-weight:600;padding-top:20px;background:rgba(10,24,40,.35)}
+.tbl th[colspan]{color:var(--ink);font-weight:600;padding-top:20px;background:rgba(10,11,13,.35)}
 .tbl button{min-height:44px;min-width:44px;padding:8px 12px;font-size:.8125rem}
 .tbl button:focus-visible{outline-offset:-3px}
 .tbl button .bi{color:currentColor}
