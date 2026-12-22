@@ -47,6 +47,9 @@ export const CFG = {
   qualityWinMs: 5000,       // share of frames with a visible face over the last 5 s
   minQuality: 0.5,          // camera quality below this -> score is shown as "not enough data"
   lightDark: 20, lightOk: 50, lightBright: 235,   // mean frame brightness 0..255
+  confirmMs: 4000,          // evidence that lasts this long is "confirmed" (adaptive trust, see finish())
+  confirmRelief: 0.7,       // confirmed evidence gets back 70 % of the trust lost to poor camera quality
+  shortGapMs: 400,          // a face lost for less than this = dropped frames: eye/head timers keep running
   manualHrQ: 0.5,           // a pulse typed by hand is not a measurement: half weight
   // model A of the research comparison: a classic camera-only detector WITHOUT personal calibration
   fixedEarClosed: 0.20,     // EAR < 0.20 = closed (common fixed threshold in the literature)
@@ -114,6 +117,7 @@ export class Engine {
     this.faceLostSince = 0; this.drowsyAtLoss = false; this.faceSeen = false; this.lostFired = 0;
     this.hrFirstT = null; this.hrVals = []; this.hrBase = null; this.lastHrT = null;
     this.level = 'green'; this.lowerSince = 0;
+    this.confirm = 0;               // ms of lasting fatigue evidence, 0..confirmMs
     this.faceHist = [];             // [t, dt, face]
     this.percA = []; this.closedSinceA = 0;   // model A: fixed-threshold eye detector
     this.last = {};
@@ -125,7 +129,7 @@ export class Engine {
   resume() {
     this.lastT = null; this.eyeClosed = false; this.closedSince = 0; this.microsleepFired = false;
     this.mouthSince = 0; this.yawnLatched = false; this.headState = 'normal'; this.headSince = 0;
-    this.faceLostSince = 0; this.drowsyAtLoss = false;
+    this.faceLostSince = 0; this.drowsyAtLoss = false; this.confirm = 0;
   }
 
   // input: { t (ms), lm: [{x,y}] in pixels | null, hr: {value, source, t} | null,
@@ -136,7 +140,7 @@ export class Engine {
     this.lastT = t;
     const events = [];
     const lm = input.lm;
-    const st = { t, face: !!lm, events, phase: this.base ? 'run' : 'calib' };
+    const st = { t, dt, face: !!lm, events, phase: this.base ? 'run' : 'calib' };
 
     // ---------- sensors (heart rate, speed) ----------
     const hr = input.hr;
@@ -249,8 +253,12 @@ export class Engine {
         events.push({ type: 'faceLost' });
       }
       // nothing is known about the eyes while the face is not visible
-      this.eyeClosed = false; this.closedSince = 0; this.mouthSince = 0; this.closedSinceA = 0;
-      this.headState = 'normal'; this.headSince = 0;
+      // (single dropped frames, common in the dark, must not restart the microsleep timer)
+      this.closedSinceA = 0;
+      if (t - this.faceLostSince >= c.shortGapMs) {
+        this.eyeClosed = false; this.closedSince = 0; this.mouthSince = 0;
+        this.headState = 'normal'; this.headSince = 0;
+      }
       st.head = null;
     }
 
@@ -301,9 +309,23 @@ export class Engine {
       const cq = st.camQ;
       const q = { perclos: st.perclosCoverage >= c.perclosMinMs ? cq : 0, eyes: cq, yawn: cq, head: cq,
         hr: st.hrDrop != null ? (st.hrSource === 'manual' ? c.manualHrQ : 1) : 0 };
-      let num = 0, den = 0;
-      for (const k in w) { num += w[k] * q[k] * x[k]; den += w[k] * q[k]; }
-      fatigue = den > 0 ? 100 * num / den : 0;                        // C: quality-weighted, used for alerts
+      // Camera quality must NOT be in the denominator: without a pulse all q are the same number and it
+      // cancels out (sum(w*cq*x) / sum(w*cq) = sum(w*x) / sum(w)). So the denominator holds only the weights
+      // of the available signals, and quality scales the numerator: poor picture = less evidence.
+      const avail = k => k === 'hr' ? q.hr : k === 'perclos' && st.perclosCoverage < c.perclosMinMs ? 0 : 1;
+      let den = 0, raw = 0;
+      for (const k in w) { const a = avail(k); den += w[k] * a; raw += w[k] * a * x[k]; }
+      raw = den > 0 ? 100 * raw / den : 0;                            // score if the picture were perfect
+      // Adaptive trust: short evidence counts with the camera quality (fewer false alarms), evidence that
+      // lasts gets most of its weight back (real drowsiness is not missed). Frozen while no face is visible.
+      if (st.face) this.confirm = clamp(this.confirm + (band(raw, c) !== 'green' ? 1 : -1) * (st.dt || 0), 0, c.confirmMs);
+      const confirmed = this.confirm / c.confirmMs;
+      const trust = cq + (1 - cq) * c.confirmRelief * confirmed;
+      const eff = k => k === 'hr' ? q.hr : avail(k) * trust;
+      let num = 0;
+      for (const k in w) num += w[k] * eff(k) * x[k];
+      fatigue = den > 0 ? 100 * num / den : 0;                        // C: quality-adaptive, used for alerts
+      st.trust = trust; st.confirmed = confirmed >= 1;
       let numB = 0; for (const k in w) numB += w[k] * x[k] * (q[k] > 0 ? 1 : 0);
       scoreB = numB;                                                   // B: fixed weights, missing data = 0
       // A: camera only, eyes only, fixed EAR threshold (no personal calibration)
@@ -311,7 +333,7 @@ export class Engine {
       const qp = q.perclos > 0 ? 1 : 0, eyesDen = w.perclos * qp + w.eyes;
       scoreA = 100 * (w.perclos * qp * xa.perclos + w.eyes * xa.eyes) / eyesDen;
       for (const k in w) {
-        comp[k] = { x: x[k], q: q[k], pts: den > 0 ? 100 * w[k] * q[k] * x[k] / den : 0 };
+        comp[k] = { x: x[k], q: q[k], pts: den > 0 ? 100 * w[k] * eff(k) * x[k] / den : 0 };
         if (comp[k].pts >= 3) reasons.push({ key: 'r_' + k, pts: Math.round(comp[k].pts) });
       }
       let wq = 0, ws = 0; for (const k in w) { wq += w[k] * q[k]; ws += w[k]; }
@@ -334,8 +356,8 @@ export class Engine {
     reasons.sort((a, b) => b.pts - a.pts);
 
     // level + overrides. With "not enough data" the score is not trusted: only the safety rules
-    // (face lost, microsleep, overspeed) can raise the level.
-    let target = running && st.unknown ? 'green' : band(risk, c);
+    // (face lost, microsleep, overspeed) and confirmed fatigue (yellow at most) can raise the level.
+    let target = running && st.unknown ? (st.confirmed && band(risk, c) !== 'green' ? 'yellow' : 'green') : band(risk, c);
     let alert = running ? (target === 'red' ? 'a_high' : target === 'yellow' ? 'a_moderate' : 'a_low') : 'a_calib';
     const ov = [];                       // overrides, least important first
     if (over) ov.push(['yellow', 'o_overspeed']);

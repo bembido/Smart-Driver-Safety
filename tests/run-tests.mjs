@@ -240,12 +240,47 @@ test('data quality: face lost -> score marked "not enough data", safety override
   const { st } = sim(e, 3500, () => null);
   ok(st.camQ < CFG.minQuality, 'camera quality drops ' + st.camQ); ok(st.unknown, 'unknown'); ok(st.level !== 'green', 'face lost still warns');
 });
-test('data quality: dark frame lowers quality but the same face gives the same fatigue', () => {
+test('light quality factor', () => {
   near(lightQuality(10), 0.5, 1e-9); near(lightQuality(35), 0.75, 1e-9); near(lightQuality(200), 1, 1e-9); near(lightQuality(250), 0.8, 1e-9); near(lightQuality(null), 1, 1e-9);
-  const a = calibrated(), b = calibrated();
-  const fA = sim(a, 20000, k => face({ e: (k % 3000) < 900 ? 0.06 : 0.30 }), { light: 120 }).st;
-  const fB = sim(b, 20000, k => face({ e: (k % 3000) < 900 ? 0.06 : 0.30 }), { light: 30 }).st;
-  ok(fB.camQ < fA.camQ, 'dark = lower quality'); near(fA.fatigue, fB.fatigue, 1, 'quality scales all camera weights equally');
+});
+
+// ---- adaptive trust: camera quality must not cancel out ----
+const drowsyFace = k => face({ e: (k % 4000) < 1000 ? 0.06 : 0.30 });
+// calls finish() directly: 2 yawns + long blinks = moderate evidence
+const direct = (e, camQ, o = {}) => e.finish({ t: 1000, dt: 0, face: true, events: [], perclos: 0.15, perclosCoverage: 20000, closedFor: 0,
+  longBlinks: 2, yawns: 2, headFor: 0, nods: 0, hrDrop: null, camQ, speed: null, limit: 0, faceLostFor: 0, mouthOpen: false, ...o }, true, []);
+test('without pulse the camera quality still changes the score (it used to cancel out)', () => {
+  const s = [1, 0.8, 0.6].map(q => direct(new Engine(), q).fatigue);
+  ok(s[0] > s[1] && s[1] > s[2], 'score must fall with quality: ' + s); near(s[2] / s[0], 0.6, 0.03, 'unconfirmed evidence is scaled by quality');
+});
+test('good camera: missing pulse does not change the denominator logic', () => {
+  near(direct(new Engine(), 1).fatigue, 100 * (35 * 0.5 + 15 * 0.5 + 20 * 2 / 3) / 90, 1);
+});
+test('poor camera: short weak evidence gives no alarm, the same evidence on a good camera does', () => {
+  ok(direct(new Engine(), 1).level === 'yellow'); ok(direct(new Engine(), 0.6).level === 'green');
+});
+test('poor camera, no pulse: lasting drowsiness is still detected', () => {
+  const e = calibrated(); const r = sim(e, 40000, drowsyFace, { light: 25 });
+  ok(r.st.comp.hr.q === 0); ok(r.st.level !== 'green', 'level ' + r.st.level);
+  const g = calibrated(); const rg = sim(g, 40000, drowsyFace, { light: 120 });
+  ok(r.st.fatigue < rg.st.fatigue, 'quality is still visible in the confirmed score');
+});
+test('very dark + lost frames (score hidden): confirmed drowsiness still warns', () => {
+  const e = calibrated(); let n = 0; const r = sim(e, 40000, k => (++n % 20 === 0 ? null : drowsyFace(k)), { light: 10 });
+  ok(r.st.unknown, 'score is hidden'); ok(r.st.level === 'yellow', 'level ' + r.st.level);
+});
+test('very dark + lost frames: an alert driver gets no alarm', () => {
+  const e = calibrated(); let n = 0; const r = sim(e, 60000, k => (++n % 20 === 0 ? null : face({ e: (k % 4000) < 150 ? 0.08 : 0.30 })), { light: 10 });
+  ok(r.all.every(s => s.level === 'green'));
+});
+test('single lost frames do not reset the microsleep timer', () => {
+  const e = calibrated(); sim(e, 3000, () => face()); let n = 0;
+  const r = sim(e, 2000, () => (++n % 10 === 0 ? null : face({ e: 0.06 })));
+  ok(r.events.some(x => x.type === 'microsleep')); ok(r.st.level === 'red', r.st.level);
+});
+test('eyes are "unknown" again when the face is gone longer than a short gap', () => {
+  const e = calibrated(); sim(e, 1000, () => face({ e: 0.06 }));
+  const r = sim(e, 1000, () => null); ok(!r.st.eyeClosed); ok(!r.events.some(x => x.type === 'microsleep'));
 });
 test('level and on-screen number agree at the band edges (30.6 -> 31 -> yellow)', () => {
   const e = new Engine(); e.base = { ear: .3, mar: .1, pitch: .5, yaw: 0, roll: 0 };
