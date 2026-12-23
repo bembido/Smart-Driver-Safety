@@ -1,6 +1,6 @@
 {
   "name": "smart-driver-safety",
-  "version": "2.1.2",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "description": "AI-powered driver fatigue & road safety monitoring in the browser",

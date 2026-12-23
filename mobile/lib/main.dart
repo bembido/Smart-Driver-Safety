@@ -120,6 +120,14 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       if (!mounted) return 'cancel';
       return _hr.connect(context);
     });
+    c.addJavaScriptHandler(handlerName: 'hrDisconnect', callback: (args) async {
+      await _hr.disconnect();
+      return null;
+    });
+    c.addJavaScriptHandler(handlerName: 'speakStop', callback: (args) async {
+      await _tts.stop();
+      return null;
+    });
     c.addJavaScriptHandler(handlerName: 'speak', callback: (args) async {
       // args: text in the interface language, language code, Russian text (fallback voice)
       final text = args[0] as String, lang = args[1] as String, ru = args.length > 2 ? args[2] as String : text;
@@ -137,7 +145,11 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     // the page asks for the camera after the user pressed "Start monitoring"
     final wantsCamera = r.resources.contains(PermissionResourceType.CAMERA) ||
         r.resources.contains(PermissionResourceType.CAMERA_AND_MICROPHONE);
-    final granted = !wantsCamera || (await Permission.camera.request()).isGranted;
+    // the microphone is asked for only when the user records an own voice message
+    final wantsMic = r.resources.contains(PermissionResourceType.MICROPHONE) ||
+        r.resources.contains(PermissionResourceType.CAMERA_AND_MICROPHONE);
+    final granted = (!wantsCamera || (await Permission.camera.request()).isGranted) &&
+        (!wantsMic || (await Permission.microphone.request()).isGranted);
     return PermissionResponse(
       resources: r.resources,
       action: granted ? PermissionResponseAction.GRANT : PermissionResponseAction.DENY,

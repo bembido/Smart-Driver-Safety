@@ -1,9 +1,10 @@
 // Offline support: app files = network first (always fresh when online),
 // MediaPipe library/wasm/model = cache first (versioned URLs never change).
-const VER = 'sds-2.1.3';
+const VER = 'sds-2.2.0';
 // no 'index.html' here: hosts like Cloudflare Pages redirect it to './', and a redirected
 // response cannot be used to answer a page navigation
 const APP = ['./', 'css/style.css', 'js/app.js', 'js/engine.js', 'js/testmode.js', 'js/i18n.js', 'js/storage.js', 'js/native.js',
+  'js/lab.js', 'js/roadmap.js', 'js/threshold.js', 'js/profile.js', 'js/phone.js', 'js/watch.js', 'js/forecast.js', 'js/voice.js',
   'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 const CDN = /^https:\/\/(cdn\.jsdelivr\.net\/npm\/@mediapipe|storage\.googleapis\.com\/mediapipe-models)\//;
 

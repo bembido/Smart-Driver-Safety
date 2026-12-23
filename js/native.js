@@ -19,8 +19,12 @@ const MP = '0.10.14';
 const local = p => new URL(p, location.href).href;
 export const MP_FILES = NATIVE ? {
   lib: local('mp/vision_bundle.js'), wasm: local('mp/wasm'), model: local('mp/face_landmarker.task'),
+  object: local('mp/efficientdet_lite0.tflite'), hand: local('mp/hand_landmarker.task'),
 } : {
   lib: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP}/vision_bundle.mjs`,
   wasm: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP}/wasm`,
   model: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+  // phone detection (optional, loaded only when it is switched on)
+  object: 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',
+  hand: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
 };

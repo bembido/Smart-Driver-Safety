@@ -13,6 +13,7 @@ export const CFG = {
   minBlinkMs: 60,
   longBlinkMs: 500,         // closures 0.5-1.5 s = long (slow) blinks
   microsleepMs: 1500,       // eyes closed this long -> RED at once
+  distFloorMs: 500,         // distance rule (optional): never faster than a normal blink
   perclosWinMs: 60000,
   perclosMinMs: 10000,      // PERCLOS used in the score only after 10 s of data
   // mouth
@@ -34,7 +35,8 @@ export const CFG = {
   // sensors
   hrStaleMs: 10000,         // watch value older than this = no data
   manualHrStaleMs: 180000,  // value typed by hand is valid 3 min
-  hrBaselineMs: 60000,
+  hrBaselineMs: 300000,     // personal pulse baseline = median of the first 5 minutes
+  hrWinMs: 60000,           // compared with the median of the last minute
   gpsStaleMs: 5000,
   // scoring
   weights: { perclos: 35, eyes: 15, yawn: 20, head: 20, hr: 10 },
@@ -58,7 +60,6 @@ export const CFG = {
 export const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 export const median = a => { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
-const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
 
 // MediaPipe Face Mesh indices
 export const EYE_R = [33, 160, 158, 133, 153, 144];
@@ -109,13 +110,13 @@ export class Engine {
     this.calib = { ear: [], mar: [], pitch: [], yaw: [], roll: [], ms: 0, tries: 0, warn: null };
     this.base = null;
     this.lastT = null;
-    this.eyeClosed = false; this.closedSince = 0; this.microsleepFired = false;
+    this.eyeClosed = false; this.closedSince = 0; this.microsleepFired = false; this.distFired = false;
     this.closeEvents = [];          // {t, dur}
     this.perc = [];                 // [t, dt, closed]
     this.mouthSince = 0; this.yawnLatched = false; this.yawns = [];
     this.headState = 'normal'; this.headSince = 0; this.downSince = 0; this.nods = [];
     this.faceLostSince = 0; this.drowsyAtLoss = false; this.faceSeen = false; this.lostFired = 0;
-    this.hrFirstT = null; this.hrVals = []; this.hrBase = null; this.lastHrT = null;
+    this.hrFirstT = null; this.hrVals = []; this.hrWin = []; this.hrBase = null; this.lastHrT = null;
     this.level = 'green'; this.lowerSince = 0;
     this.confirm = 0;               // ms of lasting fatigue evidence, 0..confirmMs
     this.faceHist = [];             // [t, dt, face]
@@ -127,13 +128,14 @@ export class Engine {
 
   // after a pause (app in background, camera switch) forget short-term states, keep baseline and history
   resume() {
-    this.lastT = null; this.eyeClosed = false; this.closedSince = 0; this.microsleepFired = false;
+    this.lastT = null; this.eyeClosed = false; this.closedSince = 0; this.microsleepFired = false; this.distFired = false;
     this.mouthSince = 0; this.yawnLatched = false; this.headState = 'normal'; this.headSince = 0;
     this.faceLostSince = 0; this.drowsyAtLoss = false; this.confirm = 0;
   }
 
   // input: { t (ms), lm: [{x,y}] in pixels | null, hr: {value, source, t} | null,
-  //          speed: {value, source, t} | null, limit: number, light: 0..255 (optional) }
+  //          speed: {value, source, t} | null, limit: number, light: 0..255 (optional),
+  //          distLimit: metres (optional distance rule), phone: true = phone use detected (optional) }
   update(input) {
     const c = this.cfg, t = input.t;
     const dt = this.lastT == null ? 0 : clamp(t - this.lastT, 0, 200);
@@ -150,13 +152,17 @@ export class Engine {
       this.lastHrT = hr.t;
       if (this.hrFirstT == null) this.hrFirstT = t;
       if (t - this.hrFirstT <= c.hrBaselineMs) this.hrVals.push(hr.value);
+      this.hrWin.push([hr.t, hr.value]);
     }
     if (this.hrBase == null && this.hrFirstT != null && t - this.hrFirstT > c.hrBaselineMs && this.hrVals.length)
-      this.hrBase = mean(this.hrVals);
+      this.hrBase = median(this.hrVals);
+    while (this.hrWin.length > 1 && this.hrWin[0][0] < t - c.hrWinMs) this.hrWin.shift();   // the newest value always stays
     st.hr = hrFresh ? hr.value : null;
     st.hrSource = hr ? hr.source : null;
     st.hrBase = this.hrBase;
-    st.hrDrop = hrFresh && this.hrBase ? Math.max(0, (this.hrBase - hr.value) / this.hrBase) : null;
+    st.hrMed = hrFresh ? median(this.hrWin.map(x => x[1])) : null;
+    st.hrChange = hrFresh && this.hrBase ? (st.hrMed - this.hrBase) / this.hrBase : null;    // negative = slower
+    st.hrDrop = st.hrChange != null ? Math.max(0, -st.hrChange) : null;
 
     const sp = input.speed;
     const spFresh = !!(sp && sp.value != null && isFinite(sp.value) &&
@@ -164,6 +170,10 @@ export class Engine {
     st.speed = spFresh ? Math.max(0, sp.value) : null;
     st.speedSource = sp ? sp.source : null;
     st.limit = input.limit > 0 ? input.limit : 0;
+    // eyes-closed limit: 1.5 s, or the time to drive distLimit metres if that comes first (no speed -> time rule)
+    st.closeLimit = input.distLimit > 0 && st.speed > 0
+      ? Math.min(c.microsleepMs, Math.max(c.distFloorMs, 3600 * input.distLimit / st.speed)) : c.microsleepMs;
+    st.phoneUse = !!input.phone;
     st.speedQ = spFresh ? 1 : sp ? 0 : null;           // null = no source at all
 
     // ---------- camera data quality ----------
@@ -216,15 +226,17 @@ export class Engine {
         if (!this.yawnLatched && t - this.mouthSince >= c.yawnMinMs) {
           this.yawns.push(t); this.yawnLatched = true; events.push({ type: 'yawn' });
         }
-      } else if (m < yThr * 0.85) { this.mouthSince = 0; this.yawnLatched = false; }
+      } else if (m < yThr * 0.85) {
+        if (this.yawnLatched) events.push({ type: 'yawnEnd', dur: t - this.mouthSince });
+        this.mouthSince = 0; this.yawnLatched = false; }
       st.mouthOpen = mouthOpen; st.yawning = this.yawnLatched;
 
       // eyes (hysteresis)
       if (!this.eyeClosed && e < b.ear * c.eyeCloseRatio) { this.eyeClosed = true; this.closedSince = t; }
       else if (this.eyeClosed && e > b.ear * c.eyeOpenRatio) {
         const dur = t - this.closedSince;
-        if (dur >= c.minBlinkMs) this.closeEvents.push({ t, dur });
-        this.eyeClosed = false; this.closedSince = 0; this.microsleepFired = false;
+        if (dur >= c.minBlinkMs) { this.closeEvents.push({ t, dur }); events.push({ type: 'blink', dur }); }
+        this.eyeClosed = false; this.closedSince = 0; this.microsleepFired = false; this.distFired = false;
       }
       // a wide yawn squeezes the eyes: that time is not counted as eye closure
       const countClosed = this.eyeClosed && !mouthOpen;
@@ -241,7 +253,7 @@ export class Engine {
       if (hs === 'down' && this.headState !== 'down') this.downSince = t;
       if (this.headState === 'down' && hs !== 'down') {
         const d = t - this.downSince;
-        if (d >= c.nodMinMs && d <= c.nodMaxMs) { this.nods.push(t); events.push({ type: 'nod' }); }
+        if (d >= c.nodMinMs && d <= c.nodMaxMs) { this.nods.push(t); events.push({ type: 'nod', dur: d }); }
       }
       if (hs !== 'normal' && this.headState === 'normal') this.headSince = t;
       this.headState = hs;
@@ -287,6 +299,10 @@ export class Engine {
     st.headFor = this.headState !== 'normal' && this.headSince ? t - this.headSince : 0;
     st.faceLostFor = this.faceLostSince ? t - this.faceLostSince : 0;
 
+    st.closedM = st.speed != null ? st.speed / 3.6 * st.closedFor / 1000 : null;       // metres driven with closed eyes
+    if (st.closedFor >= st.closeLimit && st.closedFor < c.microsleepMs && !st.mouthOpen && !this.distFired) {
+      this.distFired = true; events.push({ type: 'distance' });
+    }
     if (st.closedFor >= c.microsleepMs && !st.mouthOpen && !this.microsleepFired) {
       this.microsleepFired = true; events.push({ type: 'microsleep' });
     }
@@ -361,9 +377,11 @@ export class Engine {
     let alert = running ? (target === 'red' ? 'a_high' : target === 'yellow' ? 'a_moderate' : 'a_low') : 'a_calib';
     const ov = [];                       // overrides, least important first
     if (over) ov.push(['yellow', 'o_overspeed']);
+    if (st.phoneUse) ov.push(['yellow', 'o_phone']);
     if (running) {
       if (st.faceLostFor >= c.faceLostDangerMs || (this.drowsyAtLoss && st.faceLostFor >= c.faceLostWarnMs)) ov.push(['red', 'o_faceLostLong']);
       else if (st.faceLostFor >= c.faceLostWarnMs) ov.push(['yellow', 'o_faceLost']);
+      if (st.closedFor >= st.closeLimit && !st.mouthOpen) ov.push(['red', 'o_distance']);
       if (st.closedFor >= c.microsleepMs && !st.mouthOpen) ov.push(['red', 'o_microsleep']);
     }
     for (const [lv, key] of ov) if (RANK[lv] >= RANK[target]) { target = lv; alert = key; }

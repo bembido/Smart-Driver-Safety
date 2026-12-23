@@ -3,6 +3,13 @@
 // These tests check the algorithm logic. They do NOT replace tests on real people (see docs/TEST_REPORT.md).
 import { Engine, CFG, ear, mar, headPose, EYE_R, EYE_L, rmssd, lightQuality, band } from '../js/engine.js';
 import { TestRun, PROTOCOL, confusion, aggregate } from '../js/testmode.js';
+import { RoadMap, segments } from '../js/roadmap.js';
+import { distance, timeToLimit, alarmA, alarmB, alarmAB, cases } from '../js/threshold.js';
+import { buildProfile, BaselineTrial, ClosureDetector, scoreAlarms, eyesVisible, profileFits } from '../js/profile.js';
+import { pickPhone, classify, PhoneTracker, PHONE_ACTIONS, phoneOk } from '../js/phone.js';
+import { parseHrCsv, compareHr, alignHr } from '../js/watch.js';
+import { MinuteLog, features, dataset, evaluate, forecast, trainForest, forestPredict } from '../js/forecast.js';
+import { VoiceQueue } from '../js/voice.js';
 
 let pass = 0, fail = 0;
 const results = [];
@@ -152,8 +159,8 @@ test('stale watch value is not used', () => {
 });
 test('heart rate drop 15 % after baseline -> HR component full', () => {
   const e = calibrated();
-  sim(e, 61000, () => face(), { fn: t => ({ hr: { value: 80, source: 'ble', t: Math.floor(t / 1000) * 1000 } }) });
-  const r = sim(e, 2000, () => face(), { fn: t => ({ hr: { value: 68, source: 'ble', t: Math.floor(t / 1000) * 1000 } }) });
+  sim(e, 301000, () => face(), { fn: t => ({ hr: { value: 80, source: 'ble', t: Math.floor(t / 1000) * 1000 } }) });
+  const r = sim(e, 61000, () => face(), { fn: t => ({ hr: { value: 68, source: 'ble', t: Math.floor(t / 1000) * 1000 } }) });
   near(r.st.hrBase, 80, 1e-9); near(r.st.comp.hr.x, 1, 1e-9); ok(r.st.reasons.some(x => x.key === 'r_hr'));
 });
 test('missing heart rate does not make the score look safer or worse', () => {
@@ -294,8 +301,8 @@ test('model A uses a fixed EAR threshold (no personal calibration)', () => {
   ok(st.eyeClosed, 'personal detector: 0.205 < 0.21 = closed'); ok(st.closedForA === 0, 'fixed detector: 0.205 >= 0.20 = open');
 });
 test('a pulse typed by hand counts with half weight', () => {
-  const run = src => { const e = calibrated(); const fn = t => ({ hr: { value: t < 70000 ? 80 : 60, source: src, t } });
-    sim(e, 80000, () => face(), { fn }); return e; };
+  const run = src => { const e = calibrated(); const fn = t => ({ hr: { value: t < 310000 ? 80 : 60, source: src, t } });
+    sim(e, 372000, () => face(), { fn }); return e; };
   const ble = run('ble'), man = run('manual');
   ok(ble.update({ t: ble._t, lm: face(), limit: 0, hr: { value: 60, source: 'ble', t: ble._t } }).comp.hr.q === 1, 'watch q=1');
   ok(man.update({ t: man._t, lm: face(), limit: 0, hr: { value: 60, source: 'manual', t: man._t } }).comp.hr.q === CFG.manualHrQ, 'manual q=0.5');
@@ -315,6 +322,142 @@ test('negative control: long false eye closures while eyes are open are counted 
   const run = new TestRun(PROTOCOL); let done = false, t = 0;
   while (!done) { const rt = t; done = run.step({ t, face: true, eyeClosed: rt < 15000 && rt % 3000 < 1200, head: 'normal', level: 'green', events: [] }).done; t += DT; }
   ok(run.metrics().eyes.fp > 50, 'false positives counted');
+});
+
+// ==== v2.2: eight features of the Kazakh guide ====
+async function testA(name, fn) {
+  try { await fn(); pass++; results.push('PASS  ' + name); }
+  catch (e) { fail++; results.push('FAIL  ' + name + '\n      ' + e.message); }
+}
+// ---- fatigue map
+const drive = (ms, kmh, f = {}) => {               // 1 state per 100 ms
+  const m = new RoadMap(); let t = 0;
+  for (; t <= ms; t += 100) m.push({ phase: 'run', face: true, unknown: false, camQ: 1, risk: 20, speed: kmh, ...(typeof f === 'function' ? f(t) : f) }, t, 0);
+  return m;
+};
+test('map: 10 s ticks, 60 km/h for 3 min = three 1 km segments', () => {
+  const m = drive(180000, 60); ok(m.ticks.length === 18, 'ticks ' + m.ticks.length); near(m.km, 3, 0.01);
+  const s = segments(m.ticks); ok(s.length === 3 && s.every(x => x.ticks.length === 6 && x.state === 'green' && x.avg === 20), JSON.stringify(s));
+});
+test('map: mean, maximum and danger marks per segment', () => {
+  const m = drive(120000, 60, t => ({ risk: t < 60000 ? 10 : t < 90000 ? 50 : 90 }));
+  const s = segments(m.ticks, [{ key: 'ev_microsleep', km: 1.6 }]);
+  ok(s[1].avg === 70 && s[1].max === 90 && s[1].state === 'red' && s[1].events.length === 1 && !s[0].events.length, JSON.stringify(s[1]));
+});
+test('map: covered camera on lap 2 makes only that part grey', () => {
+  const m = drive(240000, 60, t => t > 121000 && t < 179000 ? { face: false, unknown: true, camQ: 0 } : {});
+  const s = segments(m.ticks, [], 2); ok(s.length === 4, 'segments ' + s.length);
+  ok(s.map(x => x.lap + x.state).join() === '0green,0green,1nodata,1green', s.map(x => x.lap + x.state).join()); ok(s[2].avg === null);
+});
+test('map: no speed -> no position is invented', () => { const m = drive(30000, null); ok(m.ticks.every(x => x[1] === null)); ok(segments(m.ticks).length === 0); });
+
+// ---- speed-dependent threshold
+test('distance table of the guide: 12.5 / 25 / 37.5 / 50 m and 3 / 1.5 / 1 / 0.75 s', () => {
+  [[30, 12.5, 3], [60, 25, 1.5], [90, 37.5, 1], [120, 50, 0.75]].forEach(([v, d, s]) => { near(distance(v, 1.5), d, 1e-9); near(timeToLimit(v), s, 1e-9); });
+});
+test('16 cases: models A, B and "whichever is first"', () => {
+  const c = cases(); ok(c.length === 16);
+  ok(alarmA(1.5) === null && alarmA(2) === 1.5, 'A: longer than 1.5 s');
+  ok(alarmB(30, 2) === null, 'B is late at 30 km/h'); near(alarmB(90, 1), 1, 1e-9); near(alarmB(120, 1), 0.75, 1e-9);
+  near(alarmAB(30, 2), 1.5, 1e-9); near(alarmAB(120, 2), 0.75, 1e-9); near(alarmAB(null, 2), 1.5, 1e-9);
+  ok(alarmB(0, 2) === null && alarmB(null, 2) === null, 'needs v > 0');
+});
+const closeAt = (speed, distLimit) => {
+  const e = calibrated(); sim(e, 1000, () => face());
+  const r = sim(e, 2500, () => face({ e: 0.05 }), { distLimit, speed: speed == null ? null : { value: speed, source: 'test', t: 0 } });
+  return r.all.findIndex(s => s.level === 'red') * DT / 1000;
+};
+test('engine distance rule: red after 1.0 s at 90 km/h, 1.5 s at 30 km/h or without speed', () => {
+  near(closeAt(90, 25), 1.0, 0.05); near(closeAt(30, 25), 1.5, 0.05); near(closeAt(null, 25), 1.5, 0.05);
+  near(closeAt(90, 0), 1.5, 0.05, 'rule switched off'); near(closeAt(250, 25), 0.5, 0.05, 'not faster than a blink');
+});
+
+// ---- personal profile, labelled trials, visibility
+test('profile = median of trials; EAR 0.18 of 0.30 is 60 %', () => {
+  const p = buildProfile([{ ear: 0.30, pitch: 0.5, blinkMs: 150 }, { ear: 0.28, pitch: 0.52, blinkMs: null }, { ear: 0.34, pitch: 0.51, blinkMs: 250 }]);
+  ok(p.ear === 0.30 && p.pitch === 0.51 && p.blinkMs === 200 && p.n === 3); near(0.18 / p.ear, 0.6, 1e-9);
+  ok(profileFits(p, 0.25) && !profileFits(p, 0.1));
+});
+test('baseline trial measures EAR and blink duration on engine states', () => {
+  const e = calibrated(), b = new BaselineTrial();
+  sim(e, 20000, t => face({ e: t % 4000 < 200 ? 0.05 : 0.30 })).all.forEach(s => b.push(s, e.base));
+  const r = b.result(); near(r.ear, 0.30, 0.01); ok(r.blinks >= 4, 'blinks ' + r.blinks); near(r.blinkMs, 200, 40);
+  ok(new BaselineTrial().result() === null);
+});
+test('shared vs personal threshold on narrow eyes: false alarms and misses', () => {
+  const fixed = new ClosureDetector(0.20), own = new ClosureDetector(0.19 * 0.7);     // open eyes of this person: 0.19
+  for (let t = 0; t < 60000; t += 33) { const x = t > 30000 && t < 32500 ? 0.04 : t % 10000 < 200 ? 0.25 : 0.19; fixed.push(t, x); own.push(t, x); }
+  const marks = [[30000, 32500]], f = scoreAlarms(fixed.iv, marks, 60000), o = scoreAlarms(own.iv, marks, 60000);
+  ok(f.falseN >= 4 && o.falseN === 0 && o.missed === 0, JSON.stringify([f, o])); near(f.falsePer10, f.falseN * 10, 1e-9);
+  ok(scoreAlarms([], marks, 60000).missed === 1);
+});
+test('eye visibility needs a face, enough pixels and contrast', () => { ok(eyesVisible(face(), 20) && !eyesVisible(face(), 2) && !eyesVisible(null, 20)); });
+
+// ---- phone
+const F = { x: 200, y: 100, w: 100, h: 140 }, PB = (x, y) => ({ label: 'cell phone', score: 0.6, x, y, w: 30, h: 60 }), HAND = (x, y) => Array.from({ length: 21 }, (_, i) => ({ x: x + i % 5, y: y + i }));
+test('phone: holder, hand, ear, notebook', () => {
+  ok(classify({ phone: PB(400, 250), hands: [], face: F }).state === 'seen', 'holder');
+  ok(classify({ phone: PB(400, 250), hands: [HAND(50, 300)], face: F }).state === 'seen', 'hand far away');
+  ok(classify({ phone: PB(230, 260), hands: [HAND(240, 300)], face: F }).state === 'hand');
+  ok(classify({ phone: PB(300, 140), hands: [HAND(310, 170)], face: F }).state === 'ear');
+  ok(classify({ phone: null, hands: [HAND(310, 160)], face: F, phoneRecent: true }).state === 'ear', 'hand hides the phone');
+  ok(classify({ phone: null, hands: [HAND(310, 160)], face: F }).state === 'none', 'scratching an ear');
+  ok(pickPhone([PB(0, 0), { ...PB(0, 0), label: 'book', score: 0.8 }]) === null); ok(pickPhone([PB(0, 0)]));
+});
+test('phone use needs 1.5 s and survives one missed detection', () => {
+  const k = new PhoneTracker(), use = { phone: PB(230, 260), hands: [HAND(240, 300)], face: F }, no = { phone: null, hands: [], face: F };
+  ok(!k.observe(0, use).use); ok(!k.observe(800, no).use); ok(k.observe(1600, use).use); ok(!k.observe(3000, no).use);
+});
+test('phone use -> yellow in the engine; attention is separate', () => {
+  const e = calibrated(); ok(sim(e, 200, () => face(), { phone: true }).st.alert === 'o_phone'); ok(e.level === 'yellow');
+  const d = calibrated(), st = sim(d, 2600, () => face({ pitch: 0.2 })).st; ok(PhoneTracker.attention(st) && !st.phoneUse);
+  const A = Object.fromEntries(PHONE_ACTIONS.map(a => [a.key, a]));
+  ok(phoneOk(A.down, { phone: false, attention: true }) && !phoneOk(A.down, { phone: false, attention: false }) && !phoneOk(A.notebook, { phone: true }) && phoneOk(A.ear, { phone: true }));
+});
+
+// ---- watch
+test('watch CSV: ISO, date + time and epoch columns', () => {
+  ok(parseHrCsv('timestamp,heart_rate\n2026-12-23T10:00:00Z,75\n2026-12-23T10:00:01Z,76\nbad,1').length === 2);
+  const b = parseHrCsv('Дата;Время;Пульс\n2026-12-23;10:00:00;75\n2026-12-23;10:00:05;74'); ok(b.length === 2 && b[1].t - b[0].t === 5000);
+  ok(parseHrCsv('time,bpm\n1766484000,70')[0].t === 1766484000000); ok(parseHrCsv('a,b\n1,2').length === 0);
+});
+test('watch: 75 -> 69 bpm = -8 %, nearest value within 10 s', () => {
+  const rows = Array.from({ length: 600 }, (_, i) => ({ t: i * 1000, v: i < 480 ? 75 : 69 }));
+  const c = compareHr(rows); ok(c.base === 75 && c.last === 69); near(c.change, -0.08, 1e-9); ok(compareHr(rows.slice(0, 200)) === null);
+  ok(alignHr([{ t: 5000, v: 70 }], 0, [0, 6, 16]).join() === '70,70,');
+});
+
+// ---- forecast
+test('minute rows: PERCLOS, blinks, trip time', () => {
+  const l = new MinuteLog(); for (let t = 0; t <= 60000; t += 100) l.push({ phase: 'run', face: true, risk: 40, eyeClosed: t % 1000 < 100, events: t % 10000 === 0 ? [{ type: 'blink', dur: 200 }] : [] }, t);
+  const r = l.rows[0]; ok(l.rows.length === 1 && r[1] === 40 && r[3] === 7 && r[4] === 200 && r[11] === 1, r.join()); near(r[5], 10, 0.5);
+});
+const rec = (participant, n, f) => ({ participant, minutes: Array.from({ length: n }, (_, i) => [i, f(i), 100, 15, 200, 5, 0, 0, 0, 0, null, i + 1]) });
+test('forecast: waits for 5 minutes, then follows the trend, ignores the future', () => {
+  const r = rec('P01', 40, i => 10 + i).minutes; ok(forecast(r.slice(0, 3)).need === 2);
+  const f = forecast(r.slice(0, 20)); ok(f.now === 29 && f.out.map(x => x.v).join() === '34,39,44', JSON.stringify(f));
+  const x = features(r, 19).join(); r[25][1] = 99; ok(features(r, 19).join() === x, 'future data leaked');
+});
+test('forest learns a step that a line cannot', () => {
+  const d = Array.from({ length: 300 }, (_, i) => ({ x: [i % 10, i % 7], y: i % 10 < 5 ? 20 : 80 })), rf = trainForest(d);
+  near(forestPredict(rf, [2, 3]), 20, 5); near(forestPredict(rf, [8, 3]), 80, 5);
+});
+await testA('evaluation: participants never mixed, refuses with one participant, persistence wins on flat data', async () => {
+  const one = await evaluate([rec('P01', 40, i => i)]); ok(!one.ok && one.people === 1);
+  ok(!(await evaluate([rec('P01', 40, i => i), rec('P02', 20, i => i)])).ok, 'short recording not used');
+  const e = await evaluate(['P01', 'P02', 'P03'].map((p, k) => rec(p, 45, () => 30 + k)));
+  ok(e.ok && e.res.length === 3 && e.res.every(r => r.best === 'persist' && r.mae.persist === 0), JSON.stringify(e.res));
+  const up = await evaluate(['P01', 'P02', 'P03'].map((p, k) => rec(p, 60, i => i + k * 3)));
+  ok(up.res.every(r => r.mae.persist > r.mae.trend) && up.res[0].n > 0); near(up.res[1].mae.persist, 10, 1e-6);
+});
+test('dataset pairs a minute with the score h minutes later', () => { const d = dataset([rec('P01', 20, i => i)], 5); ok(d.every(r => r.y - r.p0 === 5) && d.length === 11, 'n ' + d.length); });
+
+// ---- voice
+test('urgent voice message interrupts and goes first; stale ones are dropped', () => {
+  const log = []; let done; const q = new VoiceQueue((k, d) => { log.push(k); done = d; }, () => log.push('cut'));
+  q.request('v_face', 0); q.request('v_fatigue', 10); q.request('v_eyes', 20); ok(log.join() === 'v_face,cut,v_eyes', log.join());
+  const old = done; old(); ok(log[3] === 'v_fatigue'); old(); ok(log.length === 4, 'late callback ignored');
+  q.request('v_eyes', 1000); ok(log.length === 4, 'repeat too soon'); q.request('v_eyes', 9000); ok(log[5] === 'v_eyes');
 });
 
 console.log(results.join('\n'));

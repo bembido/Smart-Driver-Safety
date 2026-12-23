@@ -18,6 +18,8 @@ const FILES = {
   'wasm/vision_wasm_nosimd_internal.js': `${NPM}/wasm/vision_wasm_nosimd_internal.js`,
   'wasm/vision_wasm_nosimd_internal.wasm': `${NPM}/wasm/vision_wasm_nosimd_internal.wasm`,
   'face_landmarker.task': 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+  'efficientdet_lite0.tflite': 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',
+  'hand_landmarker.task': 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
 };
 
 execFileSync(process.execPath, [join(root, 'tools', 'build-site.mjs')], { stdio: 'inherit' });

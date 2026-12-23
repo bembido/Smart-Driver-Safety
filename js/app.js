@@ -1,11 +1,19 @@
 // Smart Driver Safety — web application (camera, alerts, sensors, sessions, test mode)
-import { Engine, CFG, EYE_R, EYE_L, rmssd } from './engine.js';
+import { Engine, CFG, EYE_R, EYE_L, rmssd, band } from './engine.js';
 import { TestRun, PROTOCOL, aggregate } from './testmode.js';
 import { t, tIn, setLang, getLang, detectLang, LANGS, LANG_NAMES } from './i18n.js';
 import { Store, toCSV, download, SAMPLE_COLS } from './storage.js';
 import { NATIVE, call, MP_FILES } from './native.js';
+import { RoadMap, segments, TICK_COLS } from './roadmap.js';
+import { D_LIMIT } from './threshold.js';
+import { profileFits } from './profile.js';
+import { PhoneTracker, pickPhone } from './phone.js';
+import { MinuteLog, forecast } from './forecast.js';
+import { VoiceQueue, Recs } from './voice.js';
+import { parseHrCsv, compareHr, alignHr } from './watch.js';
+import { initLab } from './lab.js';
 
-const VERSION = '2.1.2';
+const VERSION = '2.2.0';
 const MP_URL = MP_FILES.lib, WASM = MP_FILES.wasm, MODEL = MP_FILES.model;
 
 const $ = id => document.getElementById(id);
@@ -21,13 +29,16 @@ function log(m) { const p = $('diagLog'); if (p) p.textContent += new Date().toL
 
 // ---------------------------------------------------------------- state
 const engine = new Engine();
+const shadow = new Engine();             // same frames without the pulse: camera-only vs camera + watch
 const A = {
   run: false, starting: false, stream: null, lm: null, mp: null, fsr: null, del: 'CPU',
   st: null, lastVT: -1, errN: 0, recovering: false, wake: null,
   devices: [], camIdx: -1, mirror: true,
   fps: 0, fpsN: 0, fpsT: 0, lightT: 0, light: null, uiT: 0,
+  road: null, mins: null, det: null, hand: null, phoneLoad: null, phoneTr: new PhoneTracker(), phoneOut: null, phT: 0, phTurn: false, phErr: 0, phone: null, attOn: false,
   session: null, test: null, testMeta: null, testSeg: -1,
 };
+const OPT = { phoneOn: false, distOn: false, voiceOn: true, voiceLang: 'ui', routeKm: 0, ...Store.settings() };
 const SEN = { hr: null, rr: [], bleDev: null, gps: null, gpsId: null, gpsErr: false, manualSpeed: null, limit: 0 };
 
 // ---------------------------------------------------------------- i18n / render static texts
@@ -37,11 +48,12 @@ function renderTexts() {
   $('go').textContent = A.run || A.starting ? t('stop') : t('start');
   $('go').classList.toggle('stop', A.run);
   fillSelect($('tL'), ['l_day', 'l_room', 'l_dim', 'l_back', 'l_night'], 'l_room');
+  fillSelect($('voiceLang'), ['vl_ui', 'vl_kk'], 'vl_' + OPT.voiceLang);
   fillSelect($('tG'), ['g_no', 'g_yes', 'g_sun'], 'g_no');
   $('ver').textContent = 'v' + VERSION;
   if (!A.run) { idleStatus(A.idleKey || 's_ready', A.idleSub === undefined ? 's_readySub' : A.idleSub, A.idleLv); if (!A.st) resetLive(); }
   else if (A.st) updateUI(A.st, true);
-  renderAlerts(); renderDash(); renderTests();
+  renderAlerts(); renderDash(); renderTests(); renderLive(); lab.render();
 }
 function fillSelect(sel, keys, def) {
   const v = sel.value || def;
@@ -60,12 +72,14 @@ function showTab(id) {
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + id));
   if (id === 'dash') renderDash();
   if (id === 'test') renderTests();
+  if (id === 'lab') lab.render();
 }
 
 // ---------------------------------------------------------------- sound, vibration, speech
-let ctx = null;
+let ctx = null, duck = false;
 function tone(freq, dur, type = 'sine', gain = 0.3, when = 0) {
   if (!ctx) return;
+  if (duck) gain *= 0.2;                 // the spoken warning must be heard over the siren
   const o = ctx.createOscillator(), g = ctx.createGain(), t0 = ctx.currentTime + when;
   o.type = type; o.frequency.value = freq;
   g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(gain, t0 + 0.01);
@@ -91,21 +105,54 @@ function setAlarm(lv) {
   else if (lv === 'yellow') { caution(); alarm.timer = setInterval(caution, 12000); }
 }
 const VOICE_LANG = { kk: ['kk', 'ru'], ru: ['ru'], en: ['en'], tr: ['tr'] };
-function speak(key) {
-  if (NATIVE) { call('speak', t(key), getLang(), tIn('ru', key)); return; }   // native text-to-speech
+// cb: { start, end } (optional). Returns false when this device has no suitable voice.
+function speak(key, lang = getLang(), cb = {}, only = false) {
+  const text = tIn(lang, key);
+  if (NATIVE) {                              // native text-to-speech reports no end: estimate it
+    call('speak', text, lang, only ? text : tIn('ru', key)); cb.start && cb.start(); cb.end && setTimeout(cb.end, 800 + text.length * 75); return true;
+  }
   try {
-    if (!window.speechSynthesis) return;
+    if (!window.speechSynthesis) return false;
     speechSynthesis.cancel();
     const voices = speechSynthesis.getVoices();
-    let v = null, vl = getLang();
-    for (const p of VOICE_LANG[getLang()]) { v = voices.find(x => x.lang.toLowerCase().startsWith(p)); if (v) { vl = p; break; } }
-    if (!v && voices.length) return;          // no suitable voice: rely on chimes + screen
+    let v = null, vl = lang;
+    for (const p of only ? [lang] : VOICE_LANG[lang]) { v = voices.find(x => x.lang.toLowerCase().startsWith(p)); if (v) { vl = p; break; } }
+    if (!v && (voices.length || only)) return false;          // no suitable voice: rely on chimes + screen
     // no Kazakh voice: a Russian voice reads the Russian text instead of mispronouncing Kazakh
-    const u = new SpeechSynthesisUtterance(vl !== getLang() ? tIn(vl, key) : t(key));
+    const u = new SpeechSynthesisUtterance(tIn(vl, key));
     if (v) { u.voice = v; u.lang = v.lang; }
-    u.rate = 1.05; speechSynthesis.speak(u);
-  } catch { }
+    if (cb.start) u.onstart = cb.start;
+    if (cb.end) u.onend = u.onerror = cb.end;
+    u.rate = 1.05; speechSynthesis.speak(u); return true;
+  } catch { return false; }
 }
+// one spoken message: own Kazakh recording first, then a synthetic voice
+let clip = null, sayId = 0;
+function cutVoice() {
+  sayId++; duck = false;
+  if (clip) { clip.pause(); clip = null; }
+  if (NATIVE) call('speakStop'); else try { speechSynthesis.cancel(); } catch { }
+}
+async function say(key, done, started, lang = OPT.voiceLang === 'kk' ? 'kk' : getLang(), only = false) {
+  cutVoice(); const id = sayId;
+  let over = false;
+  const end = () => { if (over) return; over = true; if (id === sayId) duck = false; done && done(); };
+  const start = () => { if (id === sayId) { duck = true; started && started(); } };
+  const blob = lang === 'kk' ? await Recs.get(key).catch(() => null) : null;
+  if (id !== sayId) { end(); return true; }
+  setTimeout(end, 12000);                    // a browser that never reports the end must not block the queue
+  if (blob) {
+    const url = URL.createObjectURL(blob), a = clip = new Audio(url);
+    a.onended = a.onerror = () => { URL.revokeObjectURL(url); end(); };
+    try { await a.play(); start(); return true; } catch { URL.revokeObjectURL(url); }
+    if (id !== sayId) return true;
+  }
+  const ok = speak(key, lang, { start, end }, only);
+  if (!ok) end();
+  return ok;
+}
+const voice = new VoiceQueue((k, done) => say(k, done), cutVoice);
+const VOICE_FOR = { o_microsleep: 'v_eyes', o_distance: 'v_eyes', a_moderate: 'v_fatigue', a_high: 'v_fatigue', o_faceLost: 'v_face', o_faceLostLong: 'v_face', o_phone: 'v_phone' };
 $('alarmTest').onclick = () => { ensureAudio(); siren(); setTimeout(caution, 1200); };
 
 // ---------------------------------------------------------------- sensors: heart rate
@@ -121,11 +168,18 @@ function onHr(v, rrList, now = performance.now()) {
   while (SEN.rr.length && (SEN.rr.length > 120 || SEN.rr[0].t < now - 60000)) SEN.rr.shift();
 }
 window.sdsNativeHr = (bpm, rr) => onHr(bpm, rr);
-window.sdsNativeHrLost = () => { addEvent('ev_bleLost', 'yellow'); $('ble').disabled = false; };
+// link lost: "no data" at once, the old value leaves the calculation
+function bleState(on) {
+  SEN.ble = on; const s = $('ble').querySelector('[data-i]'); s.dataset.i = on ? 'bleOff' : 'ble'; s.textContent = t(s.dataset.i);
+  if (!on) { if (SEN.hr && SEN.hr.source === 'ble') SEN.hr = null; SEN.rr = []; SEN.bleDev = null; }
+}
+function bleLost() { if (!SEN.ble) return; bleState(false); addEvent('ev_bleLost', 'yellow'); }
+window.sdsNativeHrLost = bleLost;
 $('ble').onclick = async () => {
+  if (SEN.ble) { if (NATIVE) call('hrDisconnect'); else if (SEN.bleDev) SEN.bleDev.gatt.disconnect(); bleLost(); return; }
   if (NATIVE) {
     const r = await call('hrConnect');
-    if (r === 'ok') { $('ble').disabled = true; addEvent('ev_bleOn'); }
+    if (r === 'ok') { bleState(true); addEvent('ev_bleOn'); }
     else if (r && r !== 'cancel') { log('BLE: ' + r); alert(t('bleFail')); }
     return;
   }
@@ -148,8 +202,8 @@ $('ble').onclick = async () => {
         while (SEN.rr.length && (SEN.rr.length > 120 || SEN.rr[0].t < now - 60000)) SEN.rr.shift();
       }
     });
-    dev.addEventListener('gattserverdisconnected', () => { SEN.bleDev = null; addEvent('ev_bleLost', 'yellow'); $('ble').disabled = false; });
-    SEN.bleDev = dev; $('ble').disabled = true; addEvent('ev_bleOn');
+    dev.addEventListener('gattserverdisconnected', bleLost, { once: true });
+    bleState(true); SEN.bleDev = dev; addEvent('ev_bleOn');
   } catch (err) { log('BLE: ' + err.message); if (err.name !== 'NotFoundError') alert(t('bleFail')); }
 };
 
@@ -212,6 +266,40 @@ async function loadModel() {
   log('model ready (' + A.del + ')');
 }
 
+// ---------------------------------------------------------------- phone detection (optional: two more models)
+function loadPhone() {
+  if (A.det && A.hand) return Promise.resolve();
+  return A.phoneLoad ??= (async () => {
+    const make = async (T, path, del, o) => withTimeout(T.createFromOptions(A.fsr, { baseOptions: { modelAssetPath: path, delegate: del }, runningMode: 'VIDEO', ...o }), 90000, 'phone model');
+    const any = async (T, path, o) => { try { return await make(T, path, A.del, o); } catch (e) { log(A.del + ' failed: ' + e.message); return make(T, path, 'CPU', o); } };
+    try {
+      A.det = await any(A.mp.ObjectDetector, MP_FILES.object, { scoreThreshold: 0.35, maxResults: 6, categoryAllowlist: ['cell phone', 'book', 'remote'] });
+      A.hand = await any(A.mp.HandLandmarker, MP_FILES.hand, { numHands: 2 });
+      A.phErr = 0; log('phone models ready');
+    } catch (e) { log('phone models: ' + e.message); phoneOff(); }
+    finally { A.phoneLoad = null; }
+  })();
+}
+function phoneOff() {                        // the main monitoring goes on without it
+  OPT.phoneOn = $('phoneOn').checked = false; A.phoneOut = null; A.phone = null; addEvent('ev_phoneFail');
+}
+function phoneStep(v, lm, now, W, H) {
+  if (!OPT.phoneOn || !A.det || !A.hand) { A.phoneOut = null; A.phone = null; return; }
+  if (now - A.phT < 200) return;             // the two models take turns, so the frame rate stays high
+  A.phT = now;
+  try {
+    if (A.phTurn = !A.phTurn) {
+      A.phone = pickPhone(A.det.detectForVideo(v, now).detections.map(d => ({ label: d.categories[0].categoryName, score: d.categories[0].score,
+        x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height })));
+    } else {
+      const hands = A.hand.detectForVideo(v, now).landmarks.map(h => h.map(q => ({ x: q.x * W, y: q.y * H })));
+      if (lm) A.faceBox = { x: Math.min(lm[234].x, lm[454].x), y: lm[10].y, w: Math.abs(lm[454].x - lm[234].x), h: lm[152].y - lm[10].y };
+      A.phoneOut = A.phoneTr.observe(now, { phone: A.phone, hands, face: A.faceBox });
+    }
+    A.phErr = 0;
+  } catch (e) { log('phone: ' + e.message); if (++A.phErr >= 5) phoneOff(); }
+}
+
 // ---------------------------------------------------------------- start / stop
 $('go').onclick = () => (A.run || A.starting) ? stop() : start();
 async function start() {
@@ -233,6 +321,7 @@ async function start() {
       try { A.stream && A.stream.getTracks().forEach(x => x.stop()); } catch { }
       $('camIdle').hidden = false; return;
     }
+    if (OPT.phoneOn) loadPhone();
     if (isTouch) startGPS();
     await requestWake();
     beginRun();
@@ -248,11 +337,13 @@ async function start() {
     renderTexts();
   }
 }
+function resetEngines() { engine.reset(); shadow.reset(); }
 function beginRun() {
-  engine.reset(); setAlarm('green');
+  resetEngines(); setAlarm('green'); voice.reset(); cutVoice();
+  A.road = new RoadMap(); A.mins = new MinuteLog(); A.phoneTr = new PhoneTracker(); A.phoneOut = null; A.phone = null; A.faceBox = null; A.attOn = A.phOn = false;
   const tr = A.stream && A.stream.getVideoTracks()[0];
   A.session = { id: Date.now().toString(36), start: Date.now(), t0: performance.now(), samples: [], events: [], lastSample: 0,
-    yellow: 0, red: 0, isTest: !!A.testMeta, camera: ((tr && tr.label) || '').slice(0, 40) };
+    yellow: 0, red: 0, isTest: !!A.testMeta, participant: lab.participant(), camera: ((tr && tr.label) || '').slice(0, 40) };
   A.run = true; A.starting = false; A.lastVT = -1; A.errN = 0; A.errTotal = 0;
   $('summary').hidden = true;
   addEvent('ev_start');
@@ -266,7 +357,7 @@ function stop() {
   try { A.stream && A.stream.getTracks().forEach(x => x.stop()); } catch { }
   $('v').srcObject = null; $('camIdle').hidden = false;
   clearOverlay();
-  stopGPS(); setAlarm('green');
+  stopGPS(); setAlarm('green'); voice.reset(); cutVoice(); lab.stopped();
   if (A.wake) { A.wake.release().catch(() => { }); A.wake = null; }
   if (NATIVE) call('keepAwake', false);
   if (wasRun) { addEvent('ev_stop'); const s = finishSession(); if (s) showSummary(s); }
@@ -282,7 +373,7 @@ async function requestWake() {
 $('camSw').onclick = async () => {
   if (!A.run || A.devices.length < 2) return;
   A.camIdx = (A.camIdx + 1) % A.devices.length;
-  try { await openCamera(); engine.reset(); A.lastVT = -1; } catch (e) { log('switch: ' + e.message); }
+  try { await openCamera(); resetEngines(); A.lastVT = -1; } catch (e) { log('switch: ' + e.message); }
 };
 document.addEventListener('visibilitychange', () => {
   if (!A.run) return;
@@ -290,7 +381,7 @@ document.addEventListener('visibilitychange', () => {
     addEvent('ev_hidden', 'yellow'); caution();
     if (A.test) cancelTest();
   } else {
-    engine.resume(); requestWake(); A.lastVT = -1; requestAnimationFrame(loop);
+    engine.resume(); shadow.resume(); if (A.road) A.road.last = null; if (A.mins) A.mins.last = null; requestWake(); A.lastVT = -1; requestAnimationFrame(loop);
   }
 });
 // leaving the page: stop properly (camera off, session saved) so nothing keeps running half-alive
@@ -319,19 +410,39 @@ function step() {
   const res = A.lm.detectForVideo(v, now);
   const W = v.videoWidth, H = v.videoHeight;
   const lm = res.faceLandmarks && res.faceLandmarks.length ? res.faceLandmarks[0].map(q => ({ x: q.x * W, y: q.y * H })) : null;
-  const st = engine.update({ t: now, lm, hr: SEN.hr, speed: speedInput(), limit: SEN.limit, light: A.light });
+  phoneStep(v, lm, now, W, H);
+  const input = { t: now, lm, hr: SEN.hr, speed: speedInput(), limit: SEN.limit, light: A.light,
+    distLimit: OPT.distOn ? D_LIMIT : 0, phone: !!(A.phoneOut && A.phoneOut.use) };
+  const st = engine.update(input);
+  shadow.update({ ...input, hr: null });
+  handleState(st, lm, now, v);
+  drawOverlay(lm, st, W, H);
+}
+// everything that follows from one engine state
+function handleState(st, lm, now, v) {
   st.hrv = hrvNow();
   A.st = st;
 
   // fps / light
   A.fpsN++; if (now - A.fpsT >= 1000) { A.fps = A.fpsN * 1000 / (now - A.fpsT); A.fpsN = 0; A.fpsT = now; }
-  if (now - A.lightT >= 1000) { A.lightT = now; A.light = measureLight(v); }
+  if (v && now - A.lightT >= 1000) { A.lightT = now; A.light = measureLight(v); }
 
   for (const e of st.events) onEngineEvent(e, st);
   setAlarm(st.level);
+  if (A.session) {
+    const n = A.road.ticks.length, m = A.mins.rows.length;
+    A.road.push(st, now, A.session.t0); A.mins.push(st, now);
+    if (A.road.ticks.length !== n || A.mins.rows.length !== m) renderLive();
+  }
+  st.attention = OPT.phoneOn && PhoneTracker.attention(st);
+  if (st.attention && !A.attOn) addEvent('ev_attention');
+  if (st.phoneUse && !A.phOn) addEvent('ev_phone', 'yellow');
+  A.attOn = st.attention; A.phOn = st.phoneUse;
+  // the guided test has its own voice; a level that is only held for 3 s has no cause any more
+  if (OPT.voiceOn && !A.test && !A.testMeta && st.level === st.target && VOICE_FOR[st.alert]) voice.request(VOICE_FOR[st.alert], now);
+  lab.frame(st, lm, now, v);
   recordSample(st, now);
   if (A.testMeta || A.test) testStep(st);
-  drawOverlay(lm, st, W, H);
   if (now - A.uiT >= 100) { A.uiT = now; updateUI(st); }
 }
 
@@ -341,8 +452,10 @@ function clearOverlay() { octx.clearRect(0, 0, ov.width, ov.height); }
 function drawOverlay(p, st, W, H) {
   if (ov.width !== W || ov.height !== H) { ov.width = W; ov.height = H; }
   octx.clearRect(0, 0, W, H);
-  if (!p || !$('ovOn').checked) return;
+  if (!$('ovOn').checked) return;
   const r = Math.max(1, W / 400);
+  if (A.phone) { octx.strokeStyle = '#f7b733'; octx.lineWidth = 2 * r; octx.strokeRect(A.phone.x, A.phone.y, A.phone.w, A.phone.h); }
+  if (!p) return;
   octx.fillStyle = 'rgba(79,209,197,.4)';
   for (let i = 0; i < p.length; i += 2) { octx.fillRect(p[i].x - r / 2, p[i].y - r / 2, r, r); }
   const col = st.eyeClosed ? '#ff5a5f' : '#3fcf73';
@@ -444,6 +557,8 @@ function updateUI(st) {
   qCell('qHr', hrS ? Math.round(hrQ * 100) + '%' : null, hrQ);
   qCell('qSpd', st.speedQ == null ? null : st.speedQ ? '100%' : '0%', st.speedQ);
   if (st.hrv != null) $('gHr').textContent += ` · ${t('hrv')} ${Math.round(st.hrv)} ms`;
+  $('xClosedM').textContent = calib || st.closedM == null ? '–' : st.closedM.toFixed(1) + ' ' + t('m');
+  $('xPhone').textContent = !OPT.phoneOn ? t('ph_off') : !A.phoneOut ? t('q_wait') : t('ph_' + A.phoneOut.state);
   $('xBlink').textContent = calib ? '–' : st.blinkRate;
   $('xClosed').textContent = calib ? '–' : (st.closedFor / 1000).toFixed(1) + ' ' + t('sec');
   $('xYawn').textContent = calib ? '–' : st.yawns;
@@ -453,7 +568,7 @@ function updateUI(st) {
 }
 function resetLive() {        // nothing stale stays on screen after Stop
   A.st = null; A.fps = 0; A.light = null;
-  ['risk', 'fat', 'dq', 'gEar', 'gPerc', 'gMar', 'gHead', 'gHr', 'gSpd', 'xBlink', 'xClosed', 'xYawn', 'xNod', 'labAv', 'labBv', 'labCv'].forEach(id => $(id).textContent = '–');
+  ['risk', 'fat', 'dq', 'gEar', 'gPerc', 'gMar', 'gHead', 'gHr', 'gSpd', 'xBlink', 'xClosed', 'xYawn', 'xNod', 'xClosedM', 'xPhone', 'labAv', 'labBv', 'labCv'].forEach(id => $(id).textContent = '–');
   ['qEar', 'qPerc', 'qMar', 'qHead', 'qHr', 'qSpd'].forEach(id => qCell(id, null));
   ['labA', 'labB', 'labC'].forEach(id => $(id).style.width = '0');
   ['cDriver', 'cEyes', 'cYawn', 'cHead'].forEach(id => chip(id, '–'));
@@ -473,7 +588,7 @@ const alerts = [];
 function addEvent(key, lv, extra = {}) {
   const e = { ts: Date.now(), key, lv: lv || null, ...extra };
   alerts.unshift(e); if (alerts.length > 40) alerts.pop();
-  if (A.session) A.session.events.push({ ts: e.ts, t: Math.round((performance.now() - A.session.t0) / 1000), key, lv: e.lv, ...extra });
+  if (A.session) A.session.events.push({ ts: e.ts, t: Math.round((performance.now() - A.session.t0) / 1000), key, lv: e.lv, ...(A.st && A.st.speed != null && A.road ? { km: +A.road.km.toFixed(3) } : {}), ...extra });
   renderAlerts();
 }
 function evText(e) {
@@ -488,10 +603,16 @@ function renderAlerts() {
 }
 function onEngineEvent(e, st) {
   switch (e.type) {
-    case 'calibrated': addEvent('ev_calibrated'); log('baseline ' + JSON.stringify(e.base, (k, v) => typeof v === 'number' ? +v.toFixed(3) : v)); break;
+    case 'calibrated': {
+      const p = lab.profile();
+      if (p && profileFits(p, e.base.ear)) { engine.base.ear = p.ear; if (shadow.base) shadow.base.ear = p.ear; log('personal profile: EAR ' + p.ear.toFixed(3)); }
+      else if (p) log('personal profile does not fit this camera: calibration is used');
+    }
+      addEvent('ev_calibrated'); log('baseline ' + JSON.stringify(e.base, (k, v) => typeof v === 'number' ? +v.toFixed(3) : v)); break;
     case 'yawn': addEvent('ev_yawn'); break;
     case 'nod': addEvent('ev_nod'); break;
     case 'microsleep': addEvent('ev_microsleep', 'red'); break;
+    case 'distance': addEvent('ev_distance', 'red'); break;
     case 'faceLost': if (engine.calibrated) addEvent('ev_faceLost'); break;
     case 'level':
       if (e.to !== 'green') {
@@ -509,12 +630,14 @@ function recordSample(st, now) {
     st.face ? r2(st.mar) : '', st.yawns, st.head || '', st.nods, st.hr ?? '', st.hr != null ? st.hrSource : '',
     st.speed != null ? Math.round(st.speed) : '', st.speed != null ? st.speedSource : '', st.limit || '',
     st.unknown ? '' : st.scoreA, st.unknown ? '' : st.scoreB, st.unknown ? '' : st.fatigue, st.unknown ? '' : st.risk, st.level, st.reasons.map(r => r.key.slice(2)).join('|'),
-    st.dataQuality ?? '', st.hrv != null ? Math.round(st.hrv) : '', st.unknown ? 1 : 0, +A.fps.toFixed(1), A.del, A.errTotal || 0]);
+    st.dataQuality ?? '', st.hrv != null ? Math.round(st.hrv) : '', st.unknown ? 1 : 0, +A.fps.toFixed(1), A.del, A.errTotal || 0,
+    st.hr != null ? r2((now - SEN.hr.t) / 1000, 1) : '', A.road && st.speed != null ? r2(A.road.km) : '', st.closedM ? r2(st.closedM, 1) : '', st.phoneUse ? 1 : 0, st.attention ? 1 : 0]);
   if (s.samples.length > 3 * 3600) s.samples.shift();
 }
 function finishSession() {
   const s = A.session; if (!s) return null;
   A.session = null;
+  A.road.flush(performance.now(), s.t0);
   const num = v => typeof v === 'number';
   const risk = s.samples.map(r => r[18]).filter(num), fat = s.samples.map(r => r[17]).filter(num);
   const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
@@ -523,8 +646,8 @@ function finishSession() {
     avgRisk: avg(risk) != null ? Math.round(avg(risk)) : null, maxRisk: risk.length ? Math.max(...risk) : null,
     avgFatigue: avg(fat) != null ? Math.round(avg(fat)) : null, yellow: s.yellow, red: s.red,
     microsleeps: s.events.filter(e => e.key === 'ev_microsleep').length, yawns: s.events.filter(e => e.key === 'ev_yawn').length,
-    events: s.events.filter(e => e.lv || ['ev_yawn', 'ev_nod', 'ev_faceLost', 'ev_calibrated'].includes(e.key)),
-    version: VERSION,
+    events: s.events.filter(e => e.lv || ['ev_yawn', 'ev_nod', 'ev_faceLost', 'ev_calibrated', 'ev_attention'].includes(e.key)),
+    version: VERSION, participant: s.participant, routeKm: OPT.routeKm, distKm: +A.road.km.toFixed(2), map: A.road.ticks, minutes: A.mins.rows,
   };
   Store.saveSession(sum, s.samples);
   renderDash();
@@ -552,7 +675,7 @@ $('tStart').onclick = async () => {
   $('tpStep').textContent = ''; $('tpText').textContent = t('t_wait'); $('tpCount').textContent = ''; $('tpBar').style.width = '0';
   window.scrollTo({ top: 0, behavior: 'smooth' });
   if (!A.run) { await start(); if (!A.run) { cancelTest(); return; } }
-  else { engine.reset(); }                       // fresh calibration for a clean test
+  else { resetEngines(); }                       // fresh calibration for a clean test
   if (A.session) A.session.isTest = true;
   speak('t_wait');
 };
@@ -609,6 +732,11 @@ function renderDetail(s) {
   $('sdTitle').textContent = new Date(s.start).toLocaleString(getLang()) + ' · ' + fmtDur(s.durMs);
   const samples = s.hasSamples ? Store.samples(s.id) : null;
   drawChart(samples);
+  mapHtml($('sdMap'), s.map || [], s.events || [], s.routeKm);
+  $('sdMapCsv').disabled = !(s.map && s.map.length);
+  $('sdMapCsv').onclick = () => download(`map-${s.id}.csv`, toCSV(TICK_COLS, s.map));
+  if (A.watchFor !== s.id) { $('sdWatchOut').textContent = ''; $('sdWatch').value = ''; }
+  $('sdWatch').onchange = e => importWatch(s, samples, e.target.files[0]);
   $('sdCsv').disabled = !samples;
   $('sdCsv').onclick = () => samples && download(`session-${s.id}.csv`, toCSV(SAMPLE_COLS, samples));
   $('sdEvCsv').disabled = !(s.events && s.events.length);
@@ -620,6 +748,50 @@ function renderDetail(s) {
     ev.map(e => `<tr><td>${new Date(e.ts).toLocaleTimeString(getLang())}</td><td>${e.lv ? `<span class="dot ${e.lv}"></span>` : ''}${esc(evText(e))}</td></tr>`).join('')
     : `<tr><td class="empty">${esc(t('d_noEvents'))}</td></tr>`;
 }
+// watch CSV recorded without a direct link: compared with the camera data after the trial
+async function importWatch(s, samples, file) {
+  if (!file) return;
+  A.watchFor = s.id; const out = $('sdWatchOut');
+  const all = parseHrCsv(await file.text()), rows = all.filter(r => r.t >= s.start - 10000 && r.t <= s.end + 10000);
+  if (!rows.length) { out.textContent = t(all.length ? 'w_noOverlap' : 'w_bad'); return; }
+  const c = compareHr(rows);
+  out.textContent = c ? t('w_result', { b: Math.round(c.base), l: Math.round(c.last), d: (c.change > 0 ? '+' : c.change < 0 ? '−' : '') + Math.abs(c.change * 100).toFixed(0) }) : t('w_short', { n: rows.length });
+  if (samples) {
+    const hr = alignHr(rows, s.start, samples.map(r => r[0]));
+    const b = document.createElement('button'); b.className = 'alt'; b.textContent = t('w_csv');
+    b.onclick = () => download(`session-watch-${s.id}.csv`, toCSV([...SAMPLE_COLS, 'watch_hr_bpm'], samples.map((r, i) => [...Array.from({ length: SAMPLE_COLS.length }, (_, k) => r[k] ?? ''), hr[i]])));
+    out.append(document.createElement('br'), b);
+  }
+}
+
+// ---------------------------------------------------------------- fatigue map + forecast
+const SIGN = {                               // shape as well as colour
+  green: '<circle cx="12" cy="12" r="9"/>', yellow: '<path d="M12 3 22 20.5H2z"/>',
+  red: '<path d="M10 2.5h4l-.7 12h-2.6z"/><circle cx="12" cy="19" r="2.3"/>',
+  nodata: '<path d="M8 8.5a4 4 0 1 1 6 3.5c-1.4.8-2 1.6-2 3.2" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><circle cx="12" cy="20" r="1.9"/>',
+};
+const sign = s => `<svg class="sg ${s}" viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">${SIGN[s]}</svg>`;
+const DANGER = e => ['ev_microsleep', 'ev_distance', 'ev_phone'].includes(e.key) ||
+  (e.key === 'ev_level' && e.lv === 'red' && !['o_microsleep', 'o_distance'].includes(e.alert));   // those are already counted above
+function mapHtml(el, ticks, events, routeKm) {
+  const segs = segments(ticks, events.filter(DANGER), routeKm || 0);
+  if (!segs.length) { el.innerHTML = `<p class="note">${esc(t(ticks.length ? 'map_noSpeed' : 'map_empty'))}</p>`; return; }
+  const laps = [...new Set(segs.map(s => s.lap))];
+  el.innerHTML = laps.map(l => (routeKm > 0 ? `<h3>${esc(t('map_lap', { n: l + 1 }))}</h3>` : '') + `<ol class="road">` + segs.filter(s => s.lap === l).map(s => {
+    const lv = t(s.state === 'nodata' ? 'map_nodata' : 'lv_' + s.state);
+    return `<li>${sign(s.state)}<b>${s.avg ?? '–'}</b><small>${s.seg}–${s.seg + 1} ${esc(t('km'))}</small><small>${esc(t('map_max'))} ${s.max ?? '–'}</small>` +
+      `<span class="tk">${s.ticks.map(x => `<i class="${x[2] == null ? 'nodata' : band(x[2])}"></i>`).join('')}</span>` +
+      (s.events.length ? `<small class="ev">${esc(t('map_events', { n: s.events.length }))}</small>` : '') + `<span class="vh">${esc(lv)}</span></li>`;
+  }).join('') + '</ol>').join('') + `<p class="legend">${['green', 'yellow', 'red', 'nodata'].map(k => `<span>${sign(k)}${esc(t(k === 'nodata' ? 'map_nodata' : 'lv_' + k))}</span>`).join('')}</p>`;
+}
+function renderLive() {
+  mapHtml($('mapLive'), A.road ? A.road.ticks : [], A.session ? A.session.events : [], OPT.routeKm);
+  const fc = forecast(A.run && A.mins ? A.mins.rows : [], lab.model()), box = $('fcBox');
+  if (fc.need) { box.innerHTML = `<p class="note">${esc(A.run ? t('fc_wait', { n: fc.need }) : t('fc_idle'))}</p>`; return; }
+  const cell = (h, v, m) => `<div><small>${esc(h)}</small><b><span class="dot ${band(v)}"></span>${v}</b><small>${esc(m)}</small></div>`;
+  box.innerHTML = `<div class="sumgrid">${cell(t('fc_now'), fc.now, '')}${fc.out.map(o => cell(t('fc_in', { n: o.h }), o.v, t('fc_' + o.method))).join('')}</div>`;
+}
+
 function drawChart(samples) {
   const c = $('chart'), dpr = window.devicePixelRatio || 1;
   const w = c.clientWidth || 600, h = c.clientHeight || 200;
@@ -679,7 +851,7 @@ $('expAll').onclick = () => {
 $('expJson').onclick = () => download(`smart-driver-safety-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(Store.exportAll(), null, 1), 'application/json');
 $('clearAll').onclick = () => {
   if (!confirm(t('d_confirmClear'))) return;
-  Store.clearAll(); alerts.length = 0; SEN.limit = 0; $('limIn').value = '';
+  Store.clearAll(); Recs.clear().catch(() => { }); Object.assign(OPT, { phoneOn: false, distOn: false, voiceOn: true, voiceLang: 'ui', routeKm: 0 }); showOpts(); lab.reload(); alerts.length = 0; SEN.limit = 0; $('limIn').value = '';
   selSess = null; renderAlerts(); renderDash(); renderTests();
 };
 window.addEventListener('resize', () => { if (selSess && $('v-dash').classList.contains('on')) renderDash(); });
@@ -742,16 +914,31 @@ $('tExp').onclick = () => {
 };
 
 // ---------------------------------------------------------------- boot
+const lab = initLab({ A, engine, shadow, start, say, cut: cutVoice, ensureAudio,
+  sounds: { v_eyes: () => siren(), v_fatigue: () => caution(), v_face: () => chime() },
+  phoneReady: () => OPT.phoneOn, phoneReset: () => { A.phoneTr = new PhoneTracker(); A.phoneOut = null; },
+  changed: () => { selSess = null; renderDash(); renderTests(); } });
+function showOpts() {
+  for (const k of ['phoneOn', 'distOn', 'voiceOn']) $(k).checked = OPT[k];
+  $('routeKm').value = OPT.routeKm || ''; $('voiceLang').value = 'vl_' + OPT.voiceLang;
+}
+for (const k of ['phoneOn', 'distOn', 'voiceOn']) $(k).onchange = e => {
+  OPT[k] = e.target.checked; Store.saveSettings({ [k]: OPT[k] });
+  if (k === 'phoneOn' && OPT[k] && A.run) loadPhone();
+  if (k === 'voiceOn' && !OPT[k]) { voice.reset(); cutVoice(); }
+};
+$('voiceLang').onchange = e => { OPT.voiceLang = e.target.value.slice(3); Store.saveSettings({ voiceLang: OPT.voiceLang }); };
+$('routeKm').onchange = e => { const v = +e.target.value; OPT.routeKm = v >= 1 ? v : 0; if (!OPT.routeKm) e.target.value = ''; Store.saveSettings({ routeKm: OPT.routeKm }); renderLive(); };
 window.addEventListener('error', e => log('error: ' + e.message));
 window.addEventListener('unhandledrejection', e => log('promise: ' + (e.reason && e.reason.message || e.reason)));
 const set = Store.settings();
 if (set.limit) { SEN.limit = set.limit; $('limIn').value = set.limit; }
 $('camSw').disabled = true;
-renderTexts();
+renderTexts(); showOpts();
 if (NATIVE) document.documentElement.classList.add('native');   // files are inside the APK: no service worker
 else if ('serviceWorker' in navigator && window.isSecureContext && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').catch(e => log('sw: ' + e.message));
 }
 if (window.speechSynthesis) speechSynthesis.getVoices();
 // diagnostics hook for developers: open the page with ?debug to drive the app without a camera
-if (new URLSearchParams(location.search).has('debug')) window.__sds = { A, SEN, engine, beginRun, stop, Store };
+if (new URLSearchParams(location.search).has('debug')) window.__sds = { A, SEN, OPT, engine, shadow, beginRun, stop, Store, lab, handleState, renderLive, voice };
