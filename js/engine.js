@@ -227,7 +227,7 @@ export class Engine {
           this.yawns.push(t); this.yawnLatched = true; events.push({ type: 'yawn' });
         }
       } else if (m < yThr * 0.85) {
-        if (this.yawnLatched) events.push({ type: 'yawnEnd', dur: t - this.mouthSince });
+        if (this.yawnLatched && this.mouthSince) events.push({ type: 'yawnEnd', dur: t - this.mouthSince });
         this.mouthSince = 0; this.yawnLatched = false; }
       st.mouthOpen = mouthOpen; st.yawning = this.yawnLatched;
 
@@ -268,7 +268,7 @@ export class Engine {
       // (single dropped frames, common in the dark, must not restart the microsleep timer)
       this.closedSinceA = 0;
       if (t - this.faceLostSince >= c.shortGapMs) {
-        this.eyeClosed = false; this.closedSince = 0; this.mouthSince = 0;
+        this.eyeClosed = false; this.closedSince = 0; this.mouthSince = 0; this.microsleepFired = false; this.distFired = false;
         this.headState = 'normal'; this.headSince = 0;
       }
       st.head = null;

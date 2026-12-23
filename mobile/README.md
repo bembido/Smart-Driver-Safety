@@ -1,52 +1,54 @@
 # Smart Driver Safety — Android (Flutter)
 
-Мобильная версия из плана DriveGuard AI 2.0. Внутри тот же AI-движок, интерфейс и режим тестирования, что и на сайте (`../js`, `../css`, `../index.html`). Поэтому результаты на сайте и в приложении сравнимы, а автотесты (`npm test` в корне) проверяют логику обеих версий.
+Нативное приложение: экраны, анализ, тревоги и хранение данных написаны на Dart, работа с камерой и моделями MediaPipe на Kotlin. WebView и HTML не используются.
 
-## Что добавляет приложение по сравнению с сайтом
+## Устройство
 
-| Возможность | Как сделано |
-|---|---|
-| Работа офлайн с первого запуска | MediaPipe (библиотека, WebAssembly) и модель лица лежат внутри APK (`assets/web/mp`) |
-| Камера | WebView открывает страницу с локального сервера `http://127.0.0.1:47821` (только внутри телефона), разрешение камеры запрашивает Android |
-| Вибрация при красном уровне | пакет `vibration` (в WebView нет Vibration API) |
-| Экран не гаснет | `FLAG_KEEP_SCREEN_ON` в `MainActivity.kt`, только во время мониторинга |
-| Bluetooth-часы (сигнал 5) | `flutter_blue_plus`, стандарт Heart Rate Service 0x180D, пульс и RR-интервалы (HRV) |
-| GPS-скорость (сигнал 6) | геолокация WebView с разрешением Android |
-| Сохранение CSV / JSON | файл и меню «Поделиться» (`share_plus`): Telegram, Диск, почта |
-| Голосовые подсказки режима теста | `flutter_tts`; если казахского голоса нет, звучит русский текст |
+```
+lib/main.dart            запуск, 5 вкладок, выбор языка, экран «О проекте»
+lib/monitor.dart         главный контроллер: кадры и датчики → уровень, тревоги, запись сессии
+lib/experiments.dart     опыты: профиль, разметка, телефон, ночная камера, реакция, обучение прогноза
+lib/i18n.dart            выбор языка; тексты в strings.g.dart
+lib/core/                чистая логика без Flutter-виджетов
+  engine.dart            EAR, MAR, PERCLOS, положение головы, пульс, Risk Score, уровни
+  forecast.dart          прогноз на 5, 10, 15 минут (тренд, случайный лес, логистическая регрессия)
+  road_map.dart, threshold.dart, profile.dart, phone.dart, watch_csv.dart, voice_queue.dart, test_protocol.dart
+lib/services/            vision (связь с Kotlin), sound, heart_rate (Bluetooth), store (файлы JSON, CSV)
+lib/ui/                  экраны и общие элементы
+android/…/Vision.kt      CameraX + MediaPipe: лицо на каждом кадре, телефон и руки 5 раз в секунду
+android/…/MainActivity.kt
+test/                    проверки
+```
 
-**Приватность:** видео обрабатывается только на телефоне. Сервер слушает только `127.0.0.1`, обычный HTTP разрешён только для него (`res/xml/network_security_config.xml`). Приложение не отправляет данные в интернет.
+Путь кадра: CameraX → поворот → Face Landmarker → 478 точек → `Engine.update` → уровень → звук, вибрация, экран. В Dart приходят только числа. На экран выводится тот же кадр, который был проанализирован.
+
+**Приватность:** кадры не сохраняются. В release-версии нет разрешения `INTERNET`, служба статистики MediaPipe исключена из манифеста. Данные лежат в закрытой папке приложения и выходят наружу только через кнопку «Поделиться».
 
 ## Сборка
 
-Нужны Flutter 3.x, Android SDK, Node.js 18+.
+Нужны Flutter 3.x, Android SDK, Node.js 18+. Один раз скачайте модели (около 19 МБ):
 
 ```powershell
-node ../tools/build-mobile.mjs
+node ../tools/get-models.mjs
 ```
-Скрипт копирует веб-часть в `assets/web` и один раз скачивает MediaPipe в `tools/.mp-cache` (около 23 МБ).
+```powershell
+flutter build apk --release --split-per-abi
+```
+
+Для обычного телефона нужен файл `build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`. Отладка на подключённом телефоне: `flutter run`.
+
+## Проверки
 
 ```powershell
-flutter build apk --release
+flutter test
 ```
-Готовый файл: `build/app/outputs/flutter-apk/app-release.apk`. Скопируйте его на телефон и установите (разрешите «Установку из неизвестных источников»).
 
-Запуск на подключённом телефоне для отладки: `flutter run`.
-
-> После любых изменений в `js/`, `css/` или `index.html` снова выполните `node ../tools/build-mobile.mjs`, иначе в приложение попадёт старая версия.
-
-## Структура
-
-```
-lib/main.dart          WebView + мосты: vibrate, keepAwake, saveFile, hrConnect, speak
-lib/local_server.dart  локальный сервер ассетов на 127.0.0.1:47821
-lib/heart_rate.dart    Bluetooth Heart Rate (поиск, подключение, разбор 0x2A37)
-../js/native.js        веб-сторона моста (на сайте не активна)
-```
+`parity_test.dart` прогоняет одну и ту же поездку через движок сайта и движок приложения и сравнивает каждый кадр. После изменения `js/engine.js`, `js/testmode.js` или `js/forecast.js` внесите то же изменение в `lib/core/` и обновите эталон: `node ../tools/gen-parity.mjs`. После изменения текстов в `js/i18n.js`: `node ../tools/gen-dart-strings.mjs`.
 
 ## Ограничения
 
-- Только Android (iOS не собирался).
-- `flutter_blue_plus` 2.x бесплатен для личного, некоммерческого и учебного использования (`License.nonprofit`); для коммерческого продукта нужна платная лицензия.
-- Release-APK подписан отладочным ключом Flutter: для установки «по файлу» этого достаточно, для Google Play нужен свой ключ.
-- Проверьте на реальном телефоне: камера, вибрация, часы, GPS, офлайн-запуск в авиарежиме.
+- Только Android 7.0 (API 24) и новее.
+- Когда приложение свёрнуто, Android отключает камеру, и мониторинг приостанавливается.
+- Сессии, сохранённые старой версией на WebView, не переносятся.
+- `flutter_blue_plus` бесплатен для личного, некоммерческого и учебного использования (`License.nonprofit`); для коммерческого продукта нужна платная лицензия.
+- Release-APK подписан отладочным ключом Flutter: для Google Play нужен свой ключ.

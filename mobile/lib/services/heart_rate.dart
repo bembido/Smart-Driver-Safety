@@ -4,10 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../i18n.dart';
+
 /// Bluetooth heart-rate watch / chest strap (standard Heart Rate Service 0x180D).
 ///
-/// The Android WebView has no Web Bluetooth, so the app does it natively and
-/// sends every measurement to the page (bpm + RR intervals in ms).
+/// Every measurement is reported as bpm + RR intervals in ms.
 class HeartRate {
   static final Guid _service = Guid('180d');
   static final Guid _measurement = Guid('2a37');
@@ -65,7 +66,7 @@ class HeartRate {
       device = await showDialog<BluetoothDevice>(
         context: context,
         builder: (ctx) => SimpleDialog(
-          title: const Text('Heart rate'),
+          title: Text(tr('sig_hr')),
           children: [
             for (final r in found.values)
               SimpleDialogOption(

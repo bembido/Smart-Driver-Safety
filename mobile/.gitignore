@@ -46,3 +46,6 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# MediaPipe models (node ../tools/get-models.mjs)
+/android/app/src/main/assets/models/

@@ -29,11 +29,15 @@ android {
         versionName = flutter.versionName
     }
 
+    androidResources { noCompress += listOf("task", "tflite") }   // MediaPipe maps the models from the APK
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = false           // MediaPipe finds its classes by name
+            isShrinkResources = false
         }
     }
 }
@@ -46,4 +50,19 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    val camerax = "1.5.1"
+    implementation("androidx.camera:camera-camera2:$camerax")
+    implementation("androidx.camera:camera-lifecycle:$camerax")
+    implementation("com.google.mediapipe:tasks-vision:0.10.35")
+}
+
+// models are downloaded once by: node ../tools/get-models.mjs
+tasks.named("preBuild") {
+    doFirst {
+        for (m in listOf("face_landmarker.task", "efficientdet_lite0.tflite", "hand_landmarker.task"))
+            require(file("src/main/assets/models/$m").exists()) { "Missing model $m. Run: node tools/get-models.mjs" }
+    }
 }

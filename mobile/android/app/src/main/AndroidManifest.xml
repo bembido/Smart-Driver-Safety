@@ -1,8 +1,9 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- camera: face analysis on the phone (video never leaves the device) -->
     <uses-permission android:name="android.permission.CAMERA"/>
-    <!-- local web server on 127.0.0.1 + nothing else; the app sends no data -->
-    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- the release app has no internet access at all: MediaPipe would otherwise send usage statistics -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove"/>
     <!-- GPS speed (signal 6) -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
@@ -21,7 +22,6 @@
     <uses-feature android:name="android.hardware.location.gps" android:required="false"/>
     <application
         android:label="Driver Safety"
-        android:networkSecurityConfig="@xml/network_security_config"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -46,6 +46,10 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- upload service of the MediaPipe statistics: not included -->
+        <service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" tools:node="remove"/>
+        <service android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService" tools:node="remove"/>
+        <receiver android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver" tools:node="remove"/>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data
